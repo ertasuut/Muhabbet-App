@@ -1,0 +1,90 @@
+'use client'
+
+import type { Server, UserProfile } from '@/lib/types'
+import { getTopRole, sortRoles } from '@/lib/permissions'
+import { useUsers } from './store'
+import { UserAvatar } from './user-avatar'
+
+function Group({ title, members, server }: { title: string; members: UserProfile[]; server: Server }) {
+  if (members.length === 0) return null
+  return (
+    <section className="mb-5" aria-label={title}>
+      <h3 className="mb-1 px-2 text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+        {title} — {members.length}
+      </h3>
+      <ul className="flex flex-col gap-0.5">
+        {members.map((u) => {
+          const topRole = getTopRole(server, u.id)
+          return (
+            <li
+              key={u.id}
+              className={`flex items-center gap-3 rounded-md px-2 py-1.5 hover:bg-accent/60 ${u.status === 'offline' ? 'opacity-50' : ''}`}
+            >
+              <UserAvatar user={u} size="sm" />
+              <span className="min-w-0 flex-1">
+                <span className="flex items-center gap-1.5">
+                  <span
+                    className="truncate text-sm font-medium"
+                    style={{ color: u.status === 'offline' ? undefined : topRole?.color ?? u.color }}
+                  >
+                    {u.name}
+                  </span>
+                  {topRole && (
+                    <span
+                      className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none"
+                      style={{
+                        backgroundColor: `${topRole.color}22`,
+                        color: topRole.color,
+                      }}
+                    >
+                      {topRole.name}
+                    </span>
+                  )}
+                </span>
+                {u.activity && <span className="block truncate text-xs text-muted-foreground">{u.activity}</span>}
+              </span>
+            </li>
+          )
+        })}
+      </ul>
+    </section>
+  )
+}
+
+export function MemberList({ server }: { server: Server }) {
+  const users = useUsers(server.members)
+  const members = server.members.map((id) => users[id]).filter(Boolean)
+  const onlineMembers = members.filter((m) => m.status !== 'offline')
+  const offline = members.filter((m) => m.status === 'offline')
+
+  const hoistedRoles = sortRoles(server.roles ?? []).filter((r) => r.hoist)
+  const assignedIds = new Set<string>()
+  const roleGroups: { title: string; members: UserProfile[] }[] = []
+
+  for (const role of hoistedRoles) {
+    const groupMembers = onlineMembers.filter((m) => {
+      if (assignedIds.has(m.id)) return false
+      const hasRole = (server.memberRoles?.[m.id] ?? []).includes(role.id)
+      if (hasRole) assignedIds.add(m.id)
+      return hasRole
+    })
+    if (groupMembers.length > 0) {
+      roleGroups.push({ title: role.name, members: groupMembers })
+    }
+  }
+
+  const owner = onlineMembers.filter((m) => !assignedIds.has(m.id) && m.id === server.ownerId)
+  owner.forEach((m) => assignedIds.add(m.id))
+  const remainingOnline = onlineMembers.filter((m) => !assignedIds.has(m.id))
+
+  return (
+    <aside className="hidden w-60 shrink-0 overflow-y-auto bg-sidebar px-2 py-5 lg:block" aria-label="Üyeler">
+      {roleGroups.map((g) => (
+        <Group key={g.title} title={g.title} members={g.members} server={server} />
+      ))}
+      <Group title="Kurucu" members={owner} server={server} />
+      <Group title="Çevrimiçi" members={remainingOnline} server={server} />
+      <Group title="Çevrimdışı" members={offline} server={server} />
+    </aside>
+  )
+}

@@ -1,0 +1,209 @@
+'use client'
+
+import { useEffect } from 'react'
+import { useRouter } from 'next/navigation'
+import { AtSign, Hash, Loader2, Menu, Users, Volume2, X } from 'lucide-react'
+import { cn } from '@/lib/utils'
+import { firebaseConfigured } from '@/lib/firebase'
+import { useAuth } from '@/components/auth/auth-provider'
+import { SetupNotice } from '@/components/auth/setup-notice'
+import { ChatProvider, dmPartner, useChat, useUsers } from './store'
+import { ServerRail } from './server-rail'
+import { ChannelSidebar } from './channel-sidebar'
+import { ChatView } from './chat-view'
+import { MemberList } from './member-list'
+import { VoiceRoom } from './voice-room'
+import { VoiceMediaProvider } from './voice-media'
+import { FriendsHome } from './friends-home'
+import { SettingsModal } from './settings-modal'
+
+function MainHeader({
+  icon: Icon,
+  title,
+  subtitle,
+  canToggleMembers,
+}: {
+  icon: typeof Hash
+  title: string
+  subtitle?: string
+  canToggleMembers?: boolean
+}) {
+  const { setMobileNavOpen, showMembers, toggleMembers } = useChat()
+  return (
+    <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-3 shadow-sm">
+      <button
+        type="button"
+        onClick={() => setMobileNavOpen(true)}
+        aria-label="Menüyü aç"
+        className="rounded-md p-1 text-muted-foreground hover:text-foreground md:hidden"
+      >
+        <Menu className="size-5" aria-hidden="true" />
+      </button>
+      <Icon className="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+      <h1 className="truncate font-bold">{title}</h1>
+      {subtitle && (
+        <>
+          <span className="hidden h-6 w-px bg-border sm:block" aria-hidden="true" />
+          <p className="hidden truncate text-sm text-muted-foreground sm:block">{subtitle}</p>
+        </>
+      )}
+      {canToggleMembers && (
+        <button
+          type="button"
+          onClick={toggleMembers}
+          aria-pressed={showMembers}
+          aria-label="Üye listesini göster/gizle"
+          className={cn(
+            'ml-auto hidden rounded-md p-1 lg:block',
+            showMembers ? 'text-foreground' : 'text-muted-foreground hover:text-foreground',
+          )}
+        >
+          <Users className="size-5" aria-hidden="true" />
+        </button>
+      )}
+    </header>
+  )
+}
+
+function Placeholder({ text }: { text: string }) {
+  return (
+    <main className="flex min-w-0 flex-1 flex-col bg-background">
+      <MainHeader icon={Hash} title="" />
+      <p className="flex flex-1 items-center justify-center gap-2 text-muted-foreground">
+        <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+        {text}
+      </p>
+    </main>
+  )
+}
+
+function DmContent({ dmId }: { dmId: string }) {
+  const { me, dms } = useChat()
+  const dm = dms.find((d) => d.id === dmId)
+  const partnerId = dm ? dmPartner(dm, me.id) : dmId.split('_').find((id) => id !== me.id) ?? ''
+  const users = useUsers([partnerId])
+  const user = users[partnerId]
+  if (!user) return <Placeholder text="Sohbet yükleniyor" />
+  return (
+    <main className="flex min-w-0 flex-1 flex-col bg-background">
+      <MainHeader icon={AtSign} title={user.name} subtitle={user.activity} />
+      <ChatView key={dmId} conversation={{ kind: 'dm', dmId }} title={user.name} />
+    </main>
+  )
+}
+
+function MainContent() {
+  const { view, servers, serversLoaded, channels, showMembers, openHome } = useChat()
+
+  useEffect(() => {
+    if (view.kind === 'channel' && serversLoaded && !servers.some((s) => s.id === view.serverId)) {
+      const t = setTimeout(openHome, 4000)
+      return () => clearTimeout(t)
+    }
+  }, [view, servers, serversLoaded, openHome])
+
+  if (view.kind === 'home') {
+    return (
+      <main className="flex min-w-0 flex-1 flex-col bg-background">
+        <MainHeader icon={Users} title="Arkadaşlar" />
+        <FriendsHome />
+      </main>
+    )
+  }
+
+  if (view.kind === 'dm') return <DmContent dmId={view.dmId} />
+
+  const server = servers.find((s) => s.id === view.serverId)
+  const channel = channels.find((c) => c.id === view.channelId)
+  if (!server || !channel) return <Placeholder text="Kanal yükleniyor" />
+
+  return (
+    <>
+      <main className="flex min-w-0 flex-1 flex-col bg-background">
+        <MainHeader
+          icon={channel.type === 'text' ? Hash : Volume2}
+          title={channel.name}
+          subtitle={channel.topic}
+          canToggleMembers={channel.type === 'text'}
+        />
+        {channel.type === 'text' ? (
+          <ChatView
+            key={`${server.id}/${channel.id}`}
+            conversation={{ kind: 'channel', serverId: server.id, channelId: channel.id }}
+            title={channel.name}
+          />
+        ) : (
+          <VoiceRoom server={server} channel={channel} />
+        )}
+      </main>
+      {channel.type === 'text' && showMembers && <MemberList server={server} />}
+    </>
+  )
+}
+
+function Shell() {
+  const { mobileNavOpen, setMobileNavOpen } = useChat()
+  return (
+    <div className="flex h-dvh overflow-hidden bg-background text-foreground">
+      {mobileNavOpen && (
+        <button
+          type="button"
+          aria-label="Menüyü kapat"
+          onClick={() => setMobileNavOpen(false)}
+          className="fixed inset-0 z-30 bg-black/60 md:hidden"
+        />
+      )}
+      <div
+        className={cn(
+          'fixed inset-y-0 left-0 z-40 flex transition-transform md:static md:translate-x-0',
+          mobileNavOpen ? 'translate-x-0' : '-translate-x-full',
+        )}
+      >
+        <ServerRail />
+        <ChannelSidebar />
+        {mobileNavOpen && (
+          <button
+            type="button"
+            onClick={() => setMobileNavOpen(false)}
+            aria-label="Menüyü kapat"
+            className="absolute -right-11 top-2 rounded-md bg-panel p-1.5 md:hidden"
+          >
+            <X className="size-5" aria-hidden="true" />
+          </button>
+        )}
+      </div>
+      <MainContent />
+      <SettingsModal />
+    </div>
+  )
+}
+
+function FullScreenLoader({ text }: { text: string }) {
+  return (
+    <div className="flex h-dvh items-center justify-center gap-2 bg-background text-muted-foreground">
+      <Loader2 className="size-5 animate-spin" aria-hidden="true" />
+      {text}
+    </div>
+  )
+}
+
+export function AppShell() {
+  const { user, profile, loading } = useAuth()
+  const router = useRouter()
+
+  useEffect(() => {
+    if (firebaseConfigured && !loading && !user) router.replace('/login')
+  }, [loading, user, router])
+
+  if (!firebaseConfigured) return <SetupNotice />
+  if (loading || !user) return <FullScreenLoader text="Muhabbet açılıyor" />
+  if (!profile) return <FullScreenLoader text="Profilin hazırlanıyor" />
+
+  return (
+    <ChatProvider key={profile.id}>
+      <VoiceMediaProvider>
+        <Shell />
+      </VoiceMediaProvider>
+    </ChatProvider>
+  )
+}

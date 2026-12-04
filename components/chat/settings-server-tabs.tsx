@@ -1,0 +1,685 @@
+'use client'
+
+import { useEffect, useState } from 'react'
+import { ArrowDown, ArrowUp, Check, Copy, Crown, Hash, Plus, Shield, Trash2, UserMinus, Volume2 } from 'lucide-react'
+import { cn } from '@/lib/utils'
+import { AVATAR_COLORS, initials, statusLabel, type Permission, type Role, type Server } from '@/lib/types'
+import { PERMISSION_LIST, ROLE_PRESETS, getMemberRoles, getTopRole, hasPermission, sortRoles } from '@/lib/permissions'
+import { authErrorMessage } from '@/components/auth/auth-provider'
+import { useChat, useUsers } from './store'
+import { UserAvatar } from './user-avatar'
+import { ColorSwatches, SectionTitle, SettingRow, SettingsCard, ToggleSwitch, UnsavedChangesBar } from './settings-controls'
+
+export function ServerOverviewTab({ server }: { server: Server }) {
+  const { me, updateServer, deleteServer } = useChat()
+  const isOwner = server.ownerId === me.id
+  const canManageServer = hasPermission(server, me.id, 'manage_server')
+  const [name, setName] = useState(server.name)
+  const [color, setColor] = useState(server.color)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [copied, setCopied] = useState(false)
+  const [confirmName, setConfirmName] = useState('')
+  const [deleting, setDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
+
+  useEffect(() => {
+    setName(server.name)
+    setColor(server.color)
+  }, [server.id, server.name, server.color])
+
+  const dirty = canManageServer && (name.trim() !== server.name || color !== server.color)
+
+  const handleSave = async () => {
+    setSaving(true)
+    setError(null)
+    try {
+      await updateServer(server.id, { name, color })
+    } catch (err) {
+      setError(authErrorMessage(err))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleDelete = async () => {
+    if (confirmName.trim() !== server.name) return
+    setDeleting(true)
+    setDeleteError(null)
+    try {
+      await deleteServer(server.id)
+    } catch (err) {
+      setDeleteError(authErrorMessage(err))
+      setDeleting(false)
+    }
+  }
+
+  return (
+    <div>
+      <SectionTitle
+        title="Sunucu Genel Bakışı"
+        description={canManageServer ? 'Sunucu adını, simge rengini ve davet kodunu yönet.' : 'Sunucu bilgilerini ve davet kodunu görüntüle.'}
+      />
+
+      <SettingsCard>
+        <div className="flex flex-col gap-6 sm:flex-row sm:items-center">
+          <div className="flex flex-col items-center gap-2">
+            <div
+              className="flex size-20 items-center justify-center rounded-2xl text-2xl font-bold text-white shadow-lg transition-colors"
+              style={{ backgroundColor: color }}
+            >
+              {initials(name || server.name)}
+            </div>
+            <span className="text-xs text-muted-foreground">Sunucu Simgesi</span>
+          </div>
+
+          <div className="flex-1 space-y-4">
+            <div>
+              <label htmlFor="srv-name" className="block text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                Sunucu Adı
+              </label>
+              <input
+                id="srv-name"
+                value={name}
+                maxLength={50}
+                disabled={!canManageServer}
+                onChange={(e) => setName(e.target.value)}
+                className="mt-1.5 w-full rounded-lg border border-border bg-input px-3 py-2 text-sm outline-none focus:border-primary disabled:opacity-60"
+              />
+            </div>
+
+            {canManageServer && (
+              <div>
+                <p className="mb-2 text-xs font-bold uppercase tracking-wider text-muted-foreground">Simge Rengi</p>
+                <ColorSwatches colors={AVATAR_COLORS} value={color} onChange={setColor} />
+              </div>
+            )}
+          </div>
+        </div>
+      </SettingsCard>
+
+      <SettingsCard className="mt-5">
+        <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Davet Kodu</p>
+        <p className="mt-1 text-xs text-muted-foreground">Bu kodu arkadaşlarınla paylaşarak sunucuya katılmalarını sağlayabilirsin.</p>
+        <div className="mt-3 flex items-center gap-2">
+          <code className="flex-1 truncate rounded-lg border border-border bg-panel px-3 py-2 font-mono text-sm">{server.id}</code>
+          <button
+            type="button"
+            onClick={async () => {
+              await navigator.clipboard?.writeText(server.id).catch(() => {})
+              setCopied(true)
+              setTimeout(() => setCopied(false), 1500)
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-2 text-sm font-semibold text-primary-foreground"
+          >
+            {copied ? <Check className="size-4" aria-hidden="true" /> : <Copy className="size-4" aria-hidden="true" />}
+            {copied ? 'Kopyalandı' : 'Kopyala'}
+          </button>
+        </div>
+      </SettingsCard>
+
+      {isOwner && (
+        <SettingsCard className="mt-5 border-dnd/30">
+          <p className="text-sm font-bold text-dnd">Tehlikeli Bölge — Sunucuyu Sil</p>
+          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+            Sunucuyu silmek kalıcıdır ve geri alınamaz. Onaylamak için sunucunun tam adını (<strong>{server.name}</strong>) aşağıya yaz.
+          </p>
+          <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+            <input
+              value={confirmName}
+              onChange={(e) => setConfirmName(e.target.value)}
+              placeholder={server.name}
+              aria-label="Silme onayı için sunucu adı"
+              className="flex-1 rounded-lg border border-border bg-input px-3 py-2 text-sm outline-none focus:border-dnd"
+            />
+            <button
+              type="button"
+              onClick={handleDelete}
+              disabled={deleting || confirmName.trim() !== server.name}
+              className="rounded-lg bg-dnd px-4 py-2 text-sm font-semibold text-white transition-opacity disabled:opacity-40"
+            >
+              {deleting ? 'Siliniyor...' : 'Sunucuyu Sil'}
+            </button>
+          </div>
+          {deleteError && (
+            <p role="alert" className="mt-2 text-xs text-dnd">
+              {deleteError}
+            </p>
+          )}
+        </SettingsCard>
+      )}
+
+      <UnsavedChangesBar
+        dirty={dirty}
+        saving={saving}
+        error={error}
+        onReset={() => {
+          setName(server.name)
+          setColor(server.color)
+          setError(null)
+        }}
+        onSave={handleSave}
+      />
+    </div>
+  )
+}
+
+export function ServerRolesTab({ server }: { server: Server }) {
+  const { me, saveServerRoles } = useChat()
+  const canManageRoles = hasPermission(server, me.id, 'manage_roles')
+  const serverRoles = sortRoles(server.roles ?? [])
+  const [draftRoles, setDraftRoles] = useState<Role[]>(serverRoles)
+  const [selectedId, setSelectedId] = useState<string | null>(serverRoles[0]?.id ?? null)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    const sorted = sortRoles(server.roles ?? [])
+    setDraftRoles(sorted)
+    setSelectedId((prev) => (prev && sorted.some((r) => r.id === prev) ? prev : sorted[0]?.id ?? null))
+  }, [server.id, server.roles])
+
+  const selected = draftRoles.find((r) => r.id === selectedId) ?? null
+  const dirty = JSON.stringify(sortRoles(draftRoles)) !== JSON.stringify(serverRoles)
+
+  const addRole = (preset?: (typeof ROLE_PRESETS)[number]) => {
+    const topPos = draftRoles.reduce((max, r) => Math.max(max, r.position), 0)
+    const id = `role_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+    const next: Role = {
+      id,
+      name: preset ? preset.name : 'Yeni Rol',
+      color: preset ? preset.color : AVATAR_COLORS[draftRoles.length % AVATAR_COLORS.length],
+      permissions: preset ? [...preset.permissions] : [],
+      hoist: preset ? preset.hoist : true,
+      position: topPos + 1,
+    }
+    setDraftRoles((prev) => sortRoles([next, ...prev]))
+    setSelectedId(id)
+  }
+
+  const updateSelected = (patch: Partial<Role>) => {
+    if (!selectedId) return
+    setDraftRoles((prev) => prev.map((r) => (r.id === selectedId ? { ...r, ...patch } : r)))
+  }
+
+  const togglePerm = (perm: Permission, enabled: boolean) => {
+    if (!selected) return
+    const next = enabled
+      ? [...new Set([...selected.permissions, perm])]
+      : selected.permissions.filter((p) => p !== perm)
+    updateSelected({ permissions: next })
+  }
+
+  const moveRole = (idx: number, dir: -1 | 1) => {
+    const targetIdx = idx + dir
+    if (targetIdx < 0 || targetIdx >= draftRoles.length) return
+    const next = [...draftRoles]
+    const [item] = next.splice(idx, 1)
+    next.splice(targetIdx, 0, item)
+    const total = next.length
+    setDraftRoles(next.map((r, i) => ({ ...r, position: total - i })))
+  }
+
+  const deleteRole = (id: string) => {
+    const next = draftRoles.filter((r) => r.id !== id)
+    setDraftRoles(next)
+    if (selectedId === id) setSelectedId(next[0]?.id ?? null)
+  }
+
+  const handleSave = async () => {
+    const invalid = draftRoles.find((r) => !r.name.trim())
+    if (invalid) {
+      setError('Tüm rollerin bir adı olmalı.')
+      return
+    }
+    setSaving(true)
+    setError(null)
+    try {
+      const cleaned = sortRoles(draftRoles).map((r) => ({ ...r, name: r.name.trim().slice(0, 32) }))
+      await saveServerRoles(server.id, cleaned, server.memberRoles ?? {})
+    } catch (err) {
+      setError(authErrorMessage(err))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const roleMemberCount = (roleId: string) =>
+    server.members.filter((uid) => (server.memberRoles?.[uid] ?? []).includes(roleId)).length
+
+  return (
+    <div>
+      <SectionTitle
+        title="Roller ve Yetkilendirme"
+        description={
+          canManageRoles
+            ? 'Discord tarzı özel roller oluştur, renk ve yetki anahtarlarını belirle.'
+            : 'Bu sunucudaki rolleri ve yetkileri görüntülüyorsun.'
+        }
+      />
+
+      {canManageRoles && (
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => addRole()}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-2 text-sm font-semibold text-primary-foreground"
+          >
+            <Plus className="size-4" aria-hidden="true" />
+            Rol Oluştur
+          </button>
+          {ROLE_PRESETS.map((preset) => (
+            <button
+              key={preset.label}
+              type="button"
+              onClick={() => addRole(preset)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-muted-foreground hover:border-primary/50 hover:text-foreground"
+            >
+              <span className="size-2 rounded-full" style={{ backgroundColor: preset.color }} aria-hidden="true" />+ {preset.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {draftRoles.length === 0 ? (
+        <SettingsCard className="py-10 text-center">
+          <Shield className="mx-auto size-10 text-muted-foreground" aria-hidden="true" />
+          <p className="mt-3 font-semibold">Henüz hiç rol oluşturulmadı</p>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {canManageRoles
+              ? 'Yukarıdan yeni bir rol veya hazır Yönetici / Moderatör şablonu ekleyebilirsin.'
+              : 'Sunucu kurucusu henüz rol oluşturmamış.'}
+          </p>
+        </SettingsCard>
+      ) : (
+        <div className="grid gap-5 lg:grid-cols-[220px_1fr]">
+          <SettingsCard className="p-2 sm:p-2">
+            <ul className="flex flex-col gap-1" aria-label="Rol listesi">
+              {draftRoles.map((role, idx) => {
+                const active = role.id === selectedId
+                return (
+                  <li key={role.id} className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedId(role.id)}
+                      className={cn(
+                        'flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm font-medium transition-colors',
+                        active ? 'bg-accent text-foreground' : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+                      )}
+                    >
+                      <span className="size-3 shrink-0 rounded-full" style={{ backgroundColor: role.color }} aria-hidden="true" />
+                      <span className="truncate">{role.name || 'Adsız Rol'}</span>
+                      <span className="ml-auto text-xs text-muted-foreground">{roleMemberCount(role.id)}</span>
+                    </button>
+                    {canManageRoles && draftRoles.length > 1 && (
+                      <div className="flex flex-col">
+                        <button
+                          type="button"
+                          onClick={() => moveRole(idx, -1)}
+                          disabled={idx === 0}
+                          aria-label="Yukarı taşı"
+                          className="rounded p-0.5 text-muted-foreground hover:text-foreground disabled:opacity-30"
+                        >
+                          <ArrowUp className="size-3" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => moveRole(idx, 1)}
+                          disabled={idx === draftRoles.length - 1}
+                          aria-label="Aşağı taşı"
+                          className="rounded p-0.5 text-muted-foreground hover:text-foreground disabled:opacity-30"
+                        >
+                          <ArrowDown className="size-3" aria-hidden="true" />
+                        </button>
+                      </div>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
+          </SettingsCard>
+
+          {selected && (
+            <div className="flex flex-col gap-5">
+              <SettingsCard>
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <span className="size-3.5 rounded-full" style={{ backgroundColor: selected.color }} aria-hidden="true" />
+                    <h3 className="font-bold">{selected.name || 'Rol Düzenle'}</h3>
+                  </div>
+                  {canManageRoles && (
+                    <button
+                      type="button"
+                      onClick={() => deleteRole(selected.id)}
+                      className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold text-dnd hover:bg-dnd/15"
+                    >
+                      <Trash2 className="size-3.5" aria-hidden="true" />
+                      Rolü Sil
+                    </button>
+                  )}
+                </div>
+
+                <div className="mt-4 space-y-4">
+                  <div>
+                    <label htmlFor="role-name" className="block text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                      Rol Adı
+                    </label>
+                    <input
+                      id="role-name"
+                      value={selected.name}
+                      maxLength={32}
+                      disabled={!canManageRoles}
+                      onChange={(e) => updateSelected({ name: e.target.value })}
+                      className="mt-1.5 w-full rounded-lg border border-border bg-input px-3 py-2 text-sm outline-none focus:border-primary disabled:opacity-60"
+                    />
+                  </div>
+
+                  <div>
+                    <p className="mb-2 text-xs font-bold uppercase tracking-wider text-muted-foreground">Rol Rengi</p>
+                    {canManageRoles ? (
+                      <ColorSwatches colors={AVATAR_COLORS} value={selected.color} onChange={(color) => updateSelected({ color })} />
+                    ) : (
+                      <span className="inline-block size-6 rounded-full" style={{ backgroundColor: selected.color }} />
+                    )}
+                  </div>
+
+                  <div className="border-t border-border pt-3">
+                    <SettingRow
+                      label="Üyeleri ayrı kategoride göster"
+                      description="Açıkken bu role sahip çevrimiçi üyeler sağdaki üye listesinde kendi rol başlığı altında gruplanır."
+                    >
+                      <ToggleSwitch
+                        label="Üyeleri ayrı kategoride göster"
+                        checked={!!selected.hoist}
+                        onChange={(v) => canManageRoles && updateSelected({ hoist: v })}
+                      />
+                    </SettingRow>
+                  </div>
+                </div>
+              </SettingsCard>
+
+              <SettingsCard className="divide-y divide-border">
+                <p className="pb-3 text-xs font-bold uppercase tracking-wider text-muted-foreground">İzinler</p>
+                {PERMISSION_LIST.map((perm) => {
+                  const enabled = selected.permissions.includes(perm.id)
+                  return (
+                    <SettingRow key={perm.id} label={perm.label} description={perm.description}>
+                      <ToggleSwitch
+                        label={perm.label}
+                        checked={enabled}
+                        onChange={(v) => canManageRoles && togglePerm(perm.id, v)}
+                      />
+                    </SettingRow>
+                  )
+                })}
+              </SettingsCard>
+            </div>
+          )}
+        </div>
+      )}
+
+      <UnsavedChangesBar
+        dirty={canManageRoles && dirty}
+        saving={saving}
+        error={error}
+        onReset={() => {
+          setDraftRoles(serverRoles)
+          setError(null)
+        }}
+        onSave={handleSave}
+      />
+    </div>
+  )
+}
+
+export function ServerChannelsTab({ server }: { server: Server }) {
+  const { me, view, channels, createChannel, deleteChannel } = useChat()
+  const canManageChannels = hasPermission(server, me.id, 'manage_channels')
+  const viewingThisServer = view.kind === 'channel' && view.serverId === server.id
+  const [name, setName] = useState('')
+  const [type, setType] = useState<'text' | 'voice'>('text')
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!name.trim()) return
+    setPending(true)
+    setError(null)
+    try {
+      await createChannel(server.id, name, type)
+      setName('')
+    } catch (err) {
+      setError(authErrorMessage(err))
+    } finally {
+      setPending(false)
+    }
+  }
+
+  return (
+    <div>
+      <SectionTitle title="Kanallar" description="Sunucudaki metin ve sesli kanalları görüntüle veya düzenle." />
+
+      {canManageChannels && (
+        <SettingsCard className="mb-5">
+          <form onSubmit={handleCreate} className="flex flex-col gap-3 sm:flex-row sm:items-end">
+            <div className="flex-1">
+              <label htmlFor="new-ch-name" className="block text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                Yeni Kanal Adı
+              </label>
+              <input
+                id="new-ch-name"
+                value={name}
+                maxLength={40}
+                onChange={(e) => setName(e.target.value)}
+                placeholder={type === 'text' ? 'duyurular' : 'Oyun Odası'}
+                className="mt-1.5 w-full rounded-lg border border-border bg-input px-3 py-2 text-sm outline-none focus:border-primary"
+              />
+            </div>
+            <div>
+              <label htmlFor="new-ch-type" className="block text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                Tür
+              </label>
+              <select
+                id="new-ch-type"
+                value={type}
+                onChange={(e) => setType(e.target.value === 'voice' ? 'voice' : 'text')}
+                className="mt-1.5 w-full rounded-lg border border-border bg-input px-3 py-2 text-sm outline-none focus:border-primary"
+              >
+                <option value="text">Metin</option>
+                <option value="voice">Sesli</option>
+              </select>
+            </div>
+            <button
+              type="submit"
+              disabled={pending || !name.trim()}
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground disabled:opacity-40"
+            >
+              <Plus className="size-4" aria-hidden="true" />
+              Ekle
+            </button>
+          </form>
+          {error && (
+            <p role="alert" className="mt-2 text-xs text-dnd">
+              {error}
+            </p>
+          )}
+        </SettingsCard>
+      )}
+
+      <SettingsCard>
+        {!viewingThisServer ? (
+          <p className="text-sm text-muted-foreground">Kanal listesini görmek için önce bu sunucuyu seç.</p>
+        ) : channels.length === 0 ? (
+          <p className="text-sm text-muted-foreground">Bu sunucuda henüz kanal yok.</p>
+        ) : (
+          <ul className="divide-y divide-border">
+            {channels.map((ch) => {
+              const Icon = ch.type === 'text' ? Hash : Volume2
+              return (
+                <li key={ch.id} className="flex items-center gap-3 py-2.5 first:pt-0 last:pb-0">
+                  <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-medium">{ch.name}</p>
+                    <p className="text-xs text-muted-foreground">{ch.category}</p>
+                  </div>
+                  {canManageChannels && channels.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => deleteChannel(server.id, ch.id).catch((err) => setError(authErrorMessage(err)))}
+                      aria-label={`${ch.name} kanalını sil`}
+                      className="rounded-md p-1.5 text-muted-foreground hover:bg-dnd/15 hover:text-dnd"
+                    >
+                      <Trash2 className="size-4" aria-hidden="true" />
+                    </button>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        )}
+      </SettingsCard>
+    </div>
+  )
+}
+
+export function ServerMembersTab({ server }: { server: Server }) {
+  const { me, saveServerRoles, kickMember } = useChat()
+  const users = useUsers(server.members)
+  const members = server.members.map((id) => users[id]).filter(Boolean)
+  const allRoles = sortRoles(server.roles ?? [])
+  const canManageRoles = hasPermission(server, me.id, 'manage_roles')
+  const canKick = hasPermission(server, me.id, 'kick_members')
+  const [editingUid, setEditingUid] = useState<string | null>(null)
+  const [busyUid, setBusyUid] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  const toggleMemberRole = async (uid: string, roleId: string) => {
+    setBusyUid(uid)
+    setError(null)
+    try {
+      const currentMap = server.memberRoles ?? {}
+      const current = currentMap[uid] ?? []
+      const next = current.includes(roleId) ? current.filter((id) => id !== roleId) : [...current, roleId]
+      await saveServerRoles(server.id, allRoles, { ...currentMap, [uid]: next })
+    } catch (err) {
+      setError(authErrorMessage(err))
+    } finally {
+      setBusyUid(null)
+    }
+  }
+
+  const handleKick = async (uid: string) => {
+    setBusyUid(uid)
+    setError(null)
+    try {
+      await kickMember(server.id, uid)
+    } catch (err) {
+      setError(authErrorMessage(err))
+    } finally {
+      setBusyUid(null)
+    }
+  }
+
+  return (
+    <div>
+      <SectionTitle
+        title={`Üyeler — ${server.members.length}`}
+        description="Sunucudaki üyeleri, sahip oldukları rolleri ve yetki işlemlerini yönet."
+      />
+      {error && (
+        <p role="alert" className="mb-3 rounded-lg bg-dnd/15 px-3 py-2 text-xs text-dnd">
+          {error}
+        </p>
+      )}
+      <SettingsCard>
+        <ul className="divide-y divide-border">
+          {members.map((u) => {
+            const isOwner = u.id === server.ownerId
+            const assigned = getMemberRoles(server, u.id)
+            const topRole = getTopRole(server, u.id)
+            const isEditing = editingUid === u.id
+            return (
+              <li key={u.id} className="py-3 first:pt-0 last:pb-0">
+                <div className="flex flex-wrap items-center gap-3">
+                  <UserAvatar user={u} size="sm" ringClass="ring-card" />
+                  <div className="min-w-0 flex-1">
+                    <p className="flex items-center gap-1.5 truncate text-sm font-semibold">
+                      <span style={{ color: topRole?.color }}>{u.name}</span>
+                      {isOwner && <Crown className="size-3.5 shrink-0 text-idle" aria-label="Sunucu kurucusu" />}
+                    </p>
+                    <p className="truncate text-xs text-muted-foreground">
+                      @{u.handle} • {u.activity || statusLabel[u.status]}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {assigned.map((role) => (
+                      <span
+                        key={role.id}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-border bg-panel px-2.5 py-0.5 text-xs font-medium"
+                      >
+                        <span className="size-2 rounded-full" style={{ backgroundColor: role.color }} aria-hidden="true" />
+                        {role.name}
+                      </span>
+                    ))}
+
+                    {canManageRoles && allRoles.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setEditingUid(isEditing ? null : u.id)}
+                        disabled={busyUid === u.id}
+                        className="inline-flex items-center gap-1 rounded-full border border-dashed border-border px-2.5 py-0.5 text-xs font-medium text-muted-foreground hover:border-primary hover:text-foreground"
+                      >
+                        <Plus className="size-3" aria-hidden="true" />
+                        Rol
+                      </button>
+                    )}
+
+                    {canKick && !isOwner && u.id !== me.id && (
+                      <button
+                        type="button"
+                        onClick={() => handleKick(u.id)}
+                        disabled={busyUid === u.id}
+                        aria-label={`${u.name} üyesini at`}
+                        title="Sunucudan At"
+                        className="rounded-md p-1.5 text-muted-foreground hover:bg-dnd/15 hover:text-dnd disabled:opacity-40"
+                      >
+                        <UserMinus className="size-4" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {isEditing && canManageRoles && (
+                  <div className="mt-3 flex flex-wrap gap-1.5 rounded-lg border border-border bg-panel p-2.5">
+                    {allRoles.map((role) => {
+                      const hasIt = assigned.some((r) => r.id === role.id)
+                      return (
+                        <button
+                          key={role.id}
+                          type="button"
+                          disabled={busyUid === u.id}
+                          onClick={() => toggleMemberRole(u.id, role.id)}
+                          aria-pressed={hasIt}
+                          className={cn(
+                            'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors',
+                            hasIt ? 'border-primary bg-primary/15 text-foreground' : 'border-border bg-card text-muted-foreground hover:text-foreground',
+                          )}
+                        >
+                          <span className="size-2 rounded-full" style={{ backgroundColor: role.color }} aria-hidden="true" />
+                          <span>{role.name}</span>
+                          {hasIt && <Check className="size-3 text-primary" aria-hidden="true" />}
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      </SettingsCard>
+    </div>
+  )
+}
