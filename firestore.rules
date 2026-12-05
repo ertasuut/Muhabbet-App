@@ -74,6 +74,32 @@ service cloud.firestore {
         && (isAdminDoc(a)
           || !a.get('memberPerms', {}).get(removed[0], []).hasAny(['administrator', 'kick_members']));
     }
+    // Ses oturumu belgesi: mikrofon/kamera durumu ve ekran paylaşımı bilgileri.
+    function validVoiceDoc() {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['sessionId', 'muted', 'deafened', 'camera', 'lastSeen',
+                               'screen', 'screenAudio', 'screenPaused', 'screenBlocked'])
+        && d.sessionId is string
+        && d.muted is bool
+        && d.deafened is bool
+        && d.camera is bool
+        && d.get('screen', false) is bool
+        && d.get('screenAudio', false) is bool
+        && d.get('screenPaused', false) is bool
+        && d.get('screenBlocked', []) is list
+        && d.get('screenBlocked', []).size() <= 50;
+    }
+    function validSignal() {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['from', 'to', 'fromSession', 'toSession', 'type', 'payload', 'ts'])
+        && d.from == request.auth.uid
+        && d.to is string
+        && d.to != request.auth.uid
+        && d.type in ['offer', 'answer', 'candidate']
+        && d.payload is string
+        && d.payload.size() <= 20000
+        && d.ts == request.time;
+    }
     function validMessage() {
       let d = request.resource.data;
       return d.keys().hasOnly(['authorId', 'content', 'ts'])
@@ -198,25 +224,13 @@ service cloud.firestore {
           allow read: if canReadServer(sid);
           allow create, update: if isServerMember(sid)
             && request.auth.uid == uid
-            && request.resource.data.keys().hasOnly(['sessionId', 'muted', 'deafened', 'camera', 'lastSeen'])
-            && request.resource.data.sessionId is string
-            && request.resource.data.muted is bool
-            && request.resource.data.deafened is bool
-            && request.resource.data.camera is bool;
+            && validVoiceDoc();
           allow delete: if signedIn() && (request.auth.uid == uid || isHead());
         }
 
         match /signals/{signalId} {
           allow read: if signedIn() && (resource.data.to == request.auth.uid || isHead());
-          allow create: if isServerMember(sid)
-            && request.resource.data.keys().hasOnly(['from', 'to', 'fromSession', 'toSession', 'type', 'payload', 'ts'])
-            && request.resource.data.from == request.auth.uid
-            && request.resource.data.to is string
-            && request.resource.data.to != request.auth.uid
-            && request.resource.data.type in ['offer', 'answer', 'candidate']
-            && request.resource.data.payload is string
-            && request.resource.data.payload.size() <= 20000
-            && request.resource.data.ts == request.time;
+          allow create: if isServerMember(sid) && validSignal();
           allow delete: if signedIn()
             && (resource.data.to == request.auth.uid || resource.data.from == request.auth.uid || isHead());
         }
@@ -234,6 +248,19 @@ service cloud.firestore {
       allow update: if signedIn()
         && request.auth.uid in resource.data.members
         && changed().hasOnly(['updatedAt']);
+
+      // Birebir sesli görüşme ve ekran paylaşımı: yalnızca iki üye erişebilir.
+      match /voice/{uid} {
+        allow read: if isDmMember(dmId);
+        allow create, update: if isDmMember(dmId) && request.auth.uid == uid && validVoiceDoc();
+        allow delete: if signedIn() && request.auth.uid == uid;
+      }
+      match /signals/{signalId} {
+        allow read: if signedIn() && resource.data.to == request.auth.uid;
+        allow create: if isDmMember(dmId) && validSignal()
+          && request.resource.data.to in get(/databases/$(database)/documents/dms/$(dmId)).data.members;
+        allow delete: if signedIn() && (resource.data.to == request.auth.uid || resource.data.from == request.auth.uid);
+      }
 
       match /messages/{mid} {
         allow read: if isDmMember(dmId);

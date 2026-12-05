@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect } from 'react'
+import { useEffect, type ReactNode } from 'react'
 import { useRouter } from 'next/navigation'
 import { AtSign, Hash, Loader2, Menu, Users, Volume2, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -14,6 +14,8 @@ import { ChatView } from './chat-view'
 import { MemberList } from './member-list'
 import { VoiceRoom } from './voice-room'
 import { VoiceMediaProvider } from './voice-media'
+import { DmCallStateProvider } from './dm-call-state'
+import { DmCallButton, DmCallSection } from './call-panel'
 import { FriendsHome } from './friends-home'
 import { SettingsModal } from './settings-modal'
 
@@ -22,11 +24,13 @@ function MainHeader({
   title,
   subtitle,
   canToggleMembers,
+  actions,
 }: {
   icon: typeof Hash
   title: string
   subtitle?: string
   canToggleMembers?: boolean
+  actions?: ReactNode
 }) {
   const { setMobileNavOpen, showMembers, toggleMembers } = useChat()
   return (
@@ -47,6 +51,7 @@ function MainHeader({
           <p className="hidden truncate text-sm text-muted-foreground sm:block">{subtitle}</p>
         </>
       )}
+      {actions}
       {canToggleMembers && (
         <button
           type="button"
@@ -86,7 +91,13 @@ function DmContent({ dmId }: { dmId: string }) {
   if (!user) return <Placeholder text="Sohbet yükleniyor" />
   return (
     <main className="flex min-w-0 flex-1 flex-col bg-background">
-      <MainHeader icon={AtSign} title={user.name} subtitle={user.activity} />
+      <MainHeader
+        icon={AtSign}
+        title={user.name}
+        subtitle={user.activity}
+        actions={<DmCallButton dmId={dmId} partnerName={user.name} />}
+      />
+      <DmCallSection dmId={dmId} partnerId={partnerId} partnerName={user.name} />
       <ChatView key={dmId} conversation={{ kind: 'dm', dmId }} title={user.name} />
     </main>
   )
@@ -201,9 +212,11 @@ export function AppShell() {
 
   return (
     <ChatProvider key={profile.id}>
-      <VoiceMediaProvider>
-        <Shell />
-      </VoiceMediaProvider>
+      <DmCallStateProvider>
+        <VoiceMediaProvider>
+          <Shell />
+        </VoiceMediaProvider>
+      </DmCallStateProvider>
     </ChatProvider>
   )
 }

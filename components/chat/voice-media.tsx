@@ -1,23 +1,56 @@
 'use client'
 
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { getDb } from '@/lib/firebase'
 import { useUserSettings } from '@/lib/settings'
-import { VoiceSession, type RemoteParticipant } from '@/lib/voice-session'
+import {
+  VoiceSession,
+  screenShareSupported,
+  type RemoteParticipant,
+  type ScreenQuality,
+  type ScreenState,
+} from '@/lib/voice-session'
 import { useChat } from './store'
+import { useDmCallState } from './dm-call-state'
+
+type FlagKey = 'muted' | 'deafened' | 'camera'
+
+export type ActiveCall = {
+  kind: 'channel' | 'dm'
+  muted: boolean
+  deafened: boolean
+  camera: boolean
+  toggle: (key: FlagKey) => void
+  leave: () => void
+}
+
+export type ScreenActions = {
+  start: () => Promise<void>
+  stop: () => Promise<void>
+  togglePause: () => Promise<void>
+  setAudio: (on: boolean) => void
+  changeSource: () => Promise<void>
+  setViewerBlocked: (uid: string, blocked: boolean) => Promise<void>
+  setQuality: (quality: ScreenQuality) => void
+}
 
 type VoiceMediaValue = {
+  call: ActiveCall | null
   localStream: MediaStream | null
   cameraStream: MediaStream | null
   participants: Record<string, RemoteParticipant>
   speaking: Record<string, boolean>
   error: string | null
   dismissError: () => void
+  screen: ScreenState & { stream: MediaStream | null; supported: boolean }
+  screenActions: ScreenActions
 }
 
 const VoiceMediaContext = createContext<VoiceMediaValue | null>(null)
 
 const SPEAKING_THRESHOLD = 0.035
+
+const IDLE_SCREEN: ScreenState = { sharing: false, paused: false, audio: true, hasAudio: false, blocked: [], quality: 'detail' }
 
 function useSpeaking(streams: [string, MediaStream][]) {
   const [speaking, setSpeaking] = useState<Record<string, boolean>>({})
@@ -99,23 +132,45 @@ function RemoteAudio({
 
 export function VoiceMediaProvider({ children }: { children: ReactNode }) {
   const { me, voice, leaveVoice, toggleVoice } = useChat()
+  const dm = useDmCallState()
   const { prefs } = useUserSettings()
   const prefsRef = useRef(prefs)
   prefsRef.current = prefs
   const sessionRef = useRef<VoiceSession | null>(null)
   const [version, setVersion] = useState(0)
   const [error, setError] = useState<string | null>(null)
-  const roomKey = voice ? `${voice.serverId}/${voice.channelId}` : null
+
+  // Kanal sesi önceliklidir; kanalda değilsek DM görüşmesi kullanılır.
+  const roomBase = voice
+    ? `servers/${voice.serverId}/channels/${voice.channelId}`
+    : dm.call
+      ? `dms/${dm.call.dmId}`
+      : null
+  const kind: 'channel' | 'dm' | null = voice ? 'channel' : dm.call ? 'dm' : null
+
+  const leaveRef = useRef<() => void>(() => {})
+  leaveRef.current = () => {
+    if (voice) void leaveVoice()
+    else dm.end()
+  }
+  const toggleRef = useRef<(key: FlagKey) => void>(() => {})
+  toggleRef.current = (key) => {
+    if (voice) toggleVoice(key)
+    else dm.toggle(key)
+  }
+
+  // Kanal sesine girilince DM görüşmesi kapanır.
+  useEffect(() => {
+    if (voice && dm.call) dm.end()
+  }, [voice, dm])
 
   useEffect(() => {
-    if (!roomKey) return
-    const [serverId, channelId] = roomKey.split('/')
+    if (!roomBase) return
     const p = prefsRef.current
     const session = new VoiceSession(
       getDb(),
       me.id,
-      serverId,
-      channelId,
+      roomBase,
       () => setVersion((v) => v + 1),
       {
         audioInputId: p.audioInputId,
@@ -129,27 +184,28 @@ export function VoiceMediaProvider({ children }: { children: ReactNode }) {
     setError(null)
     session.start().catch((err: Error) => {
       setError(err.message || 'Sesli odaya bağlanılamadı.')
-      leaveVoice()
+      leaveRef.current()
     })
     return () => {
       session.stop()
       if (sessionRef.current === session) sessionRef.current = null
       setVersion((v) => v + 1)
     }
-  }, [roomKey, me.id, leaveVoice])
+  }, [roomBase, me.id])
 
-  const muted = voice?.muted ?? false
-  const deafened = voice?.deafened ?? false
-  const camera = voice?.camera ?? false
+  const source = voice ?? dm.call
+  const muted = source?.muted ?? false
+  const deafened = source?.deafened ?? false
+  const camera = source?.camera ?? false
 
   useEffect(() => {
     const session = sessionRef.current
     if (!session) return
     session.update({ muted, deafened, camera }).catch((err: Error) => {
       setError(err.message)
-      toggleVoice('camera')
+      toggleRef.current('camera')
     })
-  }, [muted, deafened, camera, roomKey, toggleVoice])
+  }, [muted, deafened, camera, roomBase])
 
   const snapshot = useMemo(() => {
     void version
@@ -158,6 +214,8 @@ export function VoiceMediaProvider({ children }: { children: ReactNode }) {
     return {
       localStream: session?.localStream ?? null,
       cameraStream: session?.cameraStream ?? null,
+      screenState: session?.screenState() ?? IDLE_SCREEN,
+      screenStream: session?.screenStream ?? null,
       list,
       participants: Object.fromEntries(list.map((p) => [p.uid, p])),
     }
@@ -177,16 +235,57 @@ export function VoiceMediaProvider({ children }: { children: ReactNode }) {
     return rest
   }, [rawSpeaking, muted, deafened, me.id])
 
+  const run = useCallback(async (task: (s: VoiceSession) => Promise<unknown> | unknown) => {
+    const session = sessionRef.current
+    if (!session) return
+    try {
+      await task(session)
+    } catch (err) {
+      setError((err as Error).message || 'Ekran paylaşımı başlatılamadı.')
+    }
+  }, [])
+
+  const screenActions = useMemo<ScreenActions>(
+    () => ({
+      start: () => run((s) => s.startScreen()),
+      stop: () => run((s) => s.stopScreen()),
+      togglePause: () => run((s) => s.togglePauseScreen()),
+      setAudio: (on) => void run((s) => s.setScreenAudio(on)),
+      changeSource: () => run((s) => s.changeScreenSource()),
+      setViewerBlocked: (uid, blocked) => run((s) => s.setViewerBlocked(uid, blocked)),
+      setQuality: (quality) => void run((s) => s.setScreenQuality(quality)),
+    }),
+    [run],
+  )
+
+  const call = useMemo<ActiveCall | null>(
+    () =>
+      kind && source
+        ? {
+            kind,
+            muted,
+            deafened,
+            camera,
+            toggle: (key) => toggleRef.current(key),
+            leave: () => leaveRef.current(),
+          }
+        : null,
+    [kind, source, muted, deafened, camera],
+  )
+
   const value = useMemo<VoiceMediaValue>(
     () => ({
+      call,
       localStream: snapshot.localStream,
       cameraStream: snapshot.cameraStream,
       participants: snapshot.participants,
       speaking,
       error,
       dismissError: () => setError(null),
+      screen: { ...snapshot.screenState, stream: snapshot.screenStream, supported: screenShareSupported() },
+      screenActions,
     }),
-    [snapshot, speaking, error],
+    [call, snapshot, speaking, error, screenActions],
   )
 
   return (
