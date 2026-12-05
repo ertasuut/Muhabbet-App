@@ -1,0 +1,283 @@
+'use client'
+
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { RefreshCw, X } from 'lucide-react'
+import {
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  getCountFromServer,
+  getDocs,
+  limit,
+  orderBy,
+  query,
+  serverTimestamp,
+  updateDoc,
+  writeBatch,
+} from 'firebase/firestore'
+import { getDb } from '@/lib/firebase'
+import { authErrorMessage, useAuth } from '@/components/auth/auth-provider'
+import { toMillis } from '@/lib/types'
+
+type UserRow = { id: string; name: string; handle: string; banned: boolean }
+type ServerRow = { id: string; name: string; members: number }
+type LogRow = { id: string; action: string; target: string; at: number }
+
+async function wipeCollection(path: string) {
+  const db = getDb()
+  const snap = await getDocs(collection(db, path))
+  let batch = writeBatch(db)
+  let n = 0
+  for (const d of snap.docs) {
+    batch.delete(d.ref)
+    n++
+    if (n === 400) {
+      await batch.commit()
+      batch = writeBatch(db)
+      n = 0
+    }
+  }
+  if (n > 0) await batch.commit()
+}
+
+// Firestore alt koleksiyonları kendiliğinden silinmez; önce içlerini temizleyip sonra sunucu belgesini siliyoruz.
+async function wipeServer(serverId: string) {
+  const db = getDb()
+  const chans = await getDocs(collection(db, `servers/${serverId}/channels`))
+  for (const c of chans.docs) {
+    for (const sub of ['messages', 'voice', 'signals']) {
+      await wipeCollection(`servers/${serverId}/channels/${c.id}/${sub}`)
+    }
+  }
+  await wipeCollection(`servers/${serverId}/channels`)
+  await deleteDoc(doc(db, 'servers', serverId))
+}
+
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section className="flex flex-col gap-2">
+      <h3 className="text-xs font-bold uppercase tracking-wider text-muted-foreground">{title}</h3>
+      {children}
+    </section>
+  )
+}
+
+export function HeadminPanel({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { profile } = useAuth()
+  const ref = useRef<HTMLDialogElement>(null)
+  const id = useId()
+  const [loading, setLoading] = useState(false)
+  const [busy, setBusy] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [stats, setStats] = useState({ users: 0, servers: 0 })
+  const [users, setUsers] = useState<UserRow[]>([])
+  const [servers, setServers] = useState<ServerRow[]>([])
+  const [logs, setLogs] = useState<LogRow[]>([])
+
+  const myId = profile?.id ?? ''
+
+  const writeLog = useCallback(
+    async (action: string, target: string) => {
+      if (!myId) return
+      await addDoc(collection(getDb(), 'auditLogs'), {
+        by: myId,
+        action: action.slice(0, 80),
+        target: target.slice(0, 120),
+        at: serverTimestamp(),
+      }).catch(() => {})
+    },
+    [myId],
+  )
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const db = getDb()
+      const [uc, sc, us, ss, ls] = await Promise.all([
+        getCountFromServer(collection(db, 'users')),
+        getCountFromServer(collection(db, 'servers')),
+        getDocs(query(collection(db, 'users'), limit(200))),
+        getDocs(query(collection(db, 'servers'), limit(100))),
+        getDocs(query(collection(db, 'auditLogs'), orderBy('at', 'desc'), limit(30))),
+      ])
+      setStats({ users: uc.data().count, servers: sc.data().count })
+      setUsers(
+        us.docs.map((d) => ({
+          id: d.id,
+          name: String(d.data().name ?? 'Kullanıcı'),
+          handle: String(d.data().handle ?? ''),
+          banned: d.data().banned === true,
+        })),
+      )
+      setServers(
+        ss.docs.map((d) => ({
+          id: d.id,
+          name: String(d.data().name ?? d.id),
+          members: Array.isArray(d.data().members) ? d.data().members.length : 0,
+        })),
+      )
+      setLogs(
+        ls.docs.map((d) => ({
+          id: d.id,
+          action: String(d.data().action ?? ''),
+          target: String(d.data().target ?? ''),
+          at: toMillis(d.data().at),
+        })),
+      )
+    } catch (err) {
+      setError(authErrorMessage(err))
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    const d = ref.current
+    if (!d) return
+    if (open && !d.open) {
+      d.showModal()
+      void load()
+    }
+    if (!open && d.open) d.close()
+  }, [open, load])
+
+  const toggleBan = async (u: UserRow) => {
+    setBusy(u.id)
+    setError(null)
+    try {
+      await updateDoc(doc(getDb(), 'users', u.id), { banned: !u.banned })
+      await writeLog(u.banned ? 'Yasak kaldırıldı' : 'Yasaklandı', u.handle ? `@${u.handle}` : u.id)
+      await load()
+    } catch (err) {
+      setError(authErrorMessage(err))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const removeServer = async (s: ServerRow) => {
+    if (!window.confirm(`"${s.name}" sunucusu ve tüm mesajları kalıcı olarak silinecek. Emin misin?`)) return
+    setBusy(s.id)
+    setError(null)
+    try {
+      await wipeServer(s.id)
+      await writeLog('Sunucu silindi', s.name)
+      await load()
+    } catch (err) {
+      setError(authErrorMessage(err))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const fmt = (ms: number) =>
+    new Date(ms).toLocaleString('tr-TR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+
+  return (
+    <dialog
+      ref={ref}
+      onClose={onClose}
+      onClick={(e) => e.target === e.currentTarget && onClose()}
+      aria-labelledby={`${id}-title`}
+      className="m-auto w-[min(94vw,640px)] rounded-2xl border border-border bg-sidebar p-0 text-foreground backdrop:bg-black/70"
+    >
+      <div className="flex max-h-[88vh] flex-col">
+        <div className="flex items-center justify-between gap-4 border-b border-border px-6 py-4">
+          <h2 id={`${id}-title`} className="text-xl font-bold">
+            Headmin paneli
+          </h2>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => void load()}
+              disabled={loading}
+              aria-label="Yenile"
+              className="rounded-md p-1 text-muted-foreground hover:text-foreground disabled:opacity-60"
+            >
+              <RefreshCw className={loading ? 'size-5 animate-spin' : 'size-5'} aria-hidden="true" />
+            </button>
+            <button type="button" onClick={onClose} aria-label="Kapat" className="rounded-md p-1 text-muted-foreground hover:text-foreground">
+              <X className="size-5" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-col gap-6 overflow-y-auto px-6 py-5">
+          {error && (
+            <p role="alert" className="text-sm text-dnd">
+              {error}
+            </p>
+          )}
+
+          <Section title="Genel durum">
+            <p className="text-sm">
+              Kullanıcı: <strong>{stats.users}</strong> · Sunucu: <strong>{stats.servers}</strong>
+            </p>
+          </Section>
+
+          <Section title="Kullanıcılar">
+            <ul className="flex flex-col">
+              {users.map((u) => (
+                <li key={u.id} className="flex items-center gap-2 border-b border-border py-2 text-sm">
+                  <span className="min-w-0 flex-1 truncate">
+                    {u.name}
+                    {u.handle && <span className="text-muted-foreground"> @{u.handle}</span>}
+                    {u.banned && <span className="text-dnd"> · yasaklı</span>}
+                  </span>
+                  {u.id !== myId && (
+                    <button
+                      type="button"
+                      disabled={busy === u.id}
+                      onClick={() => void toggleBan(u)}
+                      className="rounded-lg bg-secondary px-3 py-1.5 text-xs font-semibold hover:opacity-90 disabled:opacity-60"
+                    >
+                      {u.banned ? 'Yasağı kaldır' : 'Yasakla'}
+                    </button>
+                  )}
+                </li>
+              ))}
+              {users.length === 0 && !loading && <li className="py-2 text-sm text-muted-foreground">Kullanıcı yok.</li>}
+            </ul>
+          </Section>
+
+          <Section title="Sunucular">
+            <ul className="flex flex-col">
+              {servers.map((s) => (
+                <li key={s.id} className="flex items-center gap-2 border-b border-border py-2 text-sm">
+                  <span className="min-w-0 flex-1 truncate">
+                    {s.name}
+                    <span className="text-muted-foreground"> · {s.members} üye</span>
+                  </span>
+                  <button
+                    type="button"
+                    disabled={busy === s.id}
+                    onClick={() => void removeServer(s)}
+                    className="rounded-lg bg-secondary px-3 py-1.5 text-xs font-semibold text-dnd hover:opacity-90 disabled:opacity-60"
+                  >
+                    {busy === s.id ? 'Siliniyor...' : 'Sil'}
+                  </button>
+                </li>
+              ))}
+              {servers.length === 0 && !loading && <li className="py-2 text-sm text-muted-foreground">Sunucu yok.</li>}
+            </ul>
+          </Section>
+
+          <Section title="İşlem günlüğü">
+            <ul className="flex flex-col gap-1 text-sm">
+              {logs.map((l) => (
+                <li key={l.id}>
+                  <span className="text-muted-foreground">{fmt(l.at)} · </span>
+                  {l.action}
+                  {l.target && <span className="text-muted-foreground"> · {l.target}</span>}
+                </li>
+              ))}
+              {logs.length === 0 && !loading && <li className="text-muted-foreground">Henüz kayıt yok.</li>}
+            </ul>
+          </Section>
+        </div>
+      </div>
+    </dialog>
+  )
+}

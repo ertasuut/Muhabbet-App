@@ -10,6 +10,7 @@ export type UserProfile = {
   status: Status
   activity?: string
   isHeadAdmin?: boolean
+  banned?: boolean
 }
 
 export type Channel = {
@@ -90,7 +91,9 @@ export function toProfile(id: string, d: DocumentData): UserProfile {
     color: d.color ?? AVATAR_COLORS[0],
     status: (d.status as Status) ?? 'offline',
     activity: d.activity || undefined,
-    isHeadAdmin: !!d.isHeadAdmin,
+    // Headmin bilgisi kullanıcı belgesinden okunmaz; auth-provider admins/{uid} belgesinden verir.
+    isHeadAdmin: false,
+    banned: !!d.banned,
   }
 }
 

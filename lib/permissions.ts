@@ -1,9 +1,11 @@
 import type { Permission, Role, Server, UserProfile } from './types'
 
-export const HEAD_ADMIN_EMAIL = 'ertasuut@gmail.com'
+// Headmin yetkisi Firestore'daki admins/{uid} belgesinden gelir (bkz. components/auth/auth-provider.tsx).
+// Kodda e-posta tutulmaz. Eski içe aktarmaları bozmamak için boş sabit ve işlev bırakıldı.
+export const HEAD_ADMIN_EMAIL = ''
 
-export function isHeadAdminEmail(email?: string | null): boolean {
-  return !!email && email.trim().toLowerCase() === HEAD_ADMIN_EMAIL
+export function isHeadAdminEmail(_email?: string | null): boolean {
+  return false
 }
 
 export function isHeadAdminUser(user?: Pick<UserProfile, 'isHeadAdmin'> | null): boolean {

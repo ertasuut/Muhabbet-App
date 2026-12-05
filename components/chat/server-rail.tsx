@@ -1,10 +1,12 @@
 'use client'
 
 import { useState } from 'react'
-import { Compass, MessageCircle, Plus } from 'lucide-react'
+import { Compass, MessageCircle, Plus, ShieldCheck } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { useAuth } from '@/components/auth/auth-provider'
 import { useChat } from './store'
 import { FormDialog } from './form-dialog'
+import { HeadminPanel } from './headmin-panel'
 
 function RailButton({
   active,
@@ -50,7 +52,8 @@ function RailButton({
 
 export function ServerRail() {
   const { view, servers, openHome, openServer, createServer, joinServer } = useChat()
-  const [dialog, setDialog] = useState<'create' | 'join' | null>(null)
+  const { profile } = useAuth()
+  const [dialog, setDialog] = useState<'create' | 'join' | 'headmin' | null>(null)
 
   return (
     <nav aria-label="Sunucular" className="flex w-[72px] shrink-0 flex-col items-center gap-2 overflow-y-auto bg-rail py-3">
@@ -75,6 +78,11 @@ export function ServerRail() {
       <RailButton label="Davet koduyla katıl" color="#16a34a" onClick={() => setDialog('join')}>
         <Compass className="size-6" aria-hidden="true" />
       </RailButton>
+      {profile?.isHeadAdmin && (
+        <RailButton label="Headmin paneli" color="#dc2626" onClick={() => setDialog('headmin')}>
+          <ShieldCheck className="size-6" aria-hidden="true" />
+        </RailButton>
+      )}
 
       <FormDialog
         open={dialog === 'create'}
@@ -94,6 +102,7 @@ export function ServerRail() {
         submitLabel="Katıl"
         onSubmit={({ code }) => joinServer(code)}
       />
+      {profile?.isHeadAdmin && <HeadminPanel open={dialog === 'headmin'} onClose={() => setDialog(null)} />}
     </nav>
   )
 }

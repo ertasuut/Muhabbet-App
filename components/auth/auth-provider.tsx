@@ -51,9 +51,14 @@ export function authErrorMessage(err: unknown): string {
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null)
-  const [profile, setProfile] = useState<UserProfile | null>(null)
+  const [rawProfile, setProfile] = useState<UserProfile | null>(null)
+  const [isHead, setIsHead] = useState(false)
   const [loading, setLoading] = useState(firebaseConfigured)
   const presenceSet = useRef(false)
+
+  // Headmin bilgisi yalnızca admins/{uid} belgesinden gelir. Bu belge Firebase konsolundan elle eklenir,
+  // kullanıcılar kendi belgelerine yazdıkları bir alanla headmin olamaz.
+  const profile = useMemo(() => (rawProfile ? { ...rawProfile, isHeadAdmin: isHead } : null), [rawProfile, isHead])
 
   useEffect(() => {
     if (!firebaseConfigured) return
@@ -62,10 +67,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       presenceSet.current = false
       if (!u) {
         setProfile(null)
+        setIsHead(false)
         setLoading(false)
       }
     })
   }, [])
+
+  useEffect(() => {
+    if (!user) return
+    let alive = true
+    getDoc(doc(getDb(), 'admins', user.uid))
+      .then((snap) => {
+        if (alive) setIsHead(snap.exists())
+      })
+      .catch(() => {
+        if (alive) setIsHead(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [user])
 
   useEffect(() => {
     if (!user) return
