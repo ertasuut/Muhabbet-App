@@ -5,14 +5,24 @@ service cloud.firestore {
     function signedIn() {
       return request.auth != null;
     }
+    // Headmin: yalnızca Firebase konsolundan eklenen admins/{uid} belgesi.
+    // E-posta ya da kullanıcı belgesindeki bir işaret artık yetki vermez.
+    function isHead() {
+      return signedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+    // Headmin tarafından yasaklanmış hesaplar sunucu ve DM işlemleri yapamaz.
+    function notBanned() {
+      return !exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('banned', false) != true;
+    }
     function serverDoc(sid) {
       return get(/databases/$(database)/documents/servers/$(sid));
     }
     function isServerMember(sid) {
-      return signedIn() && request.auth.uid in serverDoc(sid).data.members;
+      return signedIn() && notBanned() && request.auth.uid in serverDoc(sid).data.members;
     }
-    function isServerOwner(sid) {
-      return signedIn() && serverDoc(sid).data.ownerId == request.auth.uid;
+    function canReadServer(sid) {
+      return isHead() || isServerMember(sid);
     }
     function hasDocPerm(data, perm) {
       return signedIn() && (
@@ -23,14 +33,46 @@ service cloud.firestore {
         )
       );
     }
+    function isAdminDoc(data) {
+      return signedIn() && (
+        data.ownerId == request.auth.uid
+        || (
+          request.auth.uid in data.members
+          && data.get('memberPerms', {}).get(request.auth.uid, []).hasAny(['administrator'])
+        )
+      );
+    }
     function hasServerPerm(sid, perm) {
-      return hasDocPerm(serverDoc(sid).data, perm);
+      return isHead() || (notBanned() && hasDocPerm(serverDoc(sid).data, perm));
     }
     function isDmMember(dmId) {
-      return signedIn() && request.auth.uid in get(/databases/$(database)/documents/dms/$(dmId)).data.members;
+      return signedIn() && notBanned() && request.auth.uid in get(/databases/$(database)/documents/dms/$(dmId)).data.members;
     }
     function changed() {
       return request.resource.data.diff(resource.data).affectedKeys();
+    }
+    // Rolleri yönetebilen biri kendi rollerini/yetkilerini ve sunucu sahibinin rollerini değiştiremez.
+    // (Yönetici ve sahip bu kısıtlamadan muaftır.)
+    function noSelfEscalation() {
+      let a = resource.data;
+      let b = request.resource.data;
+      let me = request.auth.uid;
+      let owner = a.ownerId;
+      return isAdminDoc(a) || (
+        b.get('memberPerms', {}).get(me, []) == a.get('memberPerms', {}).get(me, [])
+        && b.get('memberRoles', {}).get(me, []) == a.get('memberRoles', {}).get(me, [])
+        && b.get('memberPerms', {}).get(owner, []) == a.get('memberPerms', {}).get(owner, [])
+        && b.get('memberRoles', {}).get(owner, []) == a.get('memberRoles', {}).get(owner, [])
+      );
+    }
+    // Üye atma: tam olarak bir üye çıkarılır; yönetici ya da başka bir atma yetkilisi atılamaz
+    // (sunucu sahibi ve yöneticiler bunun dışında).
+    function kickAllowed() {
+      let a = resource.data;
+      let removed = a.members.removeAll(request.resource.data.members);
+      return removed.size() == 1
+        && (isAdminDoc(a)
+          || !a.get('memberPerms', {}).get(removed[0], []).hasAny(['administrator', 'kick_members']));
     }
     function validMessage() {
       let d = request.resource.data;
@@ -40,6 +82,24 @@ service cloud.firestore {
         && d.content.size() > 0
         && d.content.size() <= 2000
         && d.ts == request.time;
+    }
+
+    match /admins/{adminId} {
+      allow get: if signedIn() && request.auth.uid == adminId;
+      allow list, write: if false;
+    }
+
+    match /auditLogs/{logId} {
+      allow read: if isHead();
+      allow create: if isHead()
+        && request.resource.data.keys().hasOnly(['by', 'action', 'target', 'at'])
+        && request.resource.data.by == request.auth.uid
+        && request.resource.data.action is string
+        && request.resource.data.action.size() <= 80
+        && request.resource.data.target is string
+        && request.resource.data.target.size() <= 120
+        && request.resource.data.at == request.time;
+      allow update, delete: if false;
     }
 
     match /handles/{handle} {
@@ -54,50 +114,68 @@ service cloud.firestore {
 
     match /users/{uid} {
       allow read: if signedIn();
+      // Kullanıcı kendi belgesine isHeadAdmin ya da banned gibi alanlar yazamaz.
       allow create: if signedIn()
         && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['name', 'handle', 'color', 'status', 'activity', 'createdAt'])
         && request.resource.data.name is string
         && request.resource.data.name.size() > 0
         && request.resource.data.name.size() <= 32
         && getAfter(/databases/$(database)/documents/handles/$(request.resource.data.handle)).data.uid == uid;
-      allow update: if signedIn()
-        && request.auth.uid == uid
-        && changed().hasOnly(['status', 'activity', 'name', 'color', 'handle'])
-        && request.resource.data.name is string
-        && request.resource.data.name.size() > 0
-        && request.resource.data.name.size() <= 32
-        && request.resource.data.status in ['online', 'idle', 'dnd', 'offline']
-        && (!changed().hasAny(['handle']) || getAfter(/databases/$(database)/documents/handles/$(request.resource.data.handle)).data.uid == uid);
+      allow update: if (
+          signedIn()
+          && request.auth.uid == uid
+          && changed().hasOnly(['status', 'activity', 'name', 'color', 'handle'])
+          && request.resource.data.name is string
+          && request.resource.data.name.size() > 0
+          && request.resource.data.name.size() <= 32
+          && request.resource.data.status in ['online', 'idle', 'dnd', 'offline']
+          && (!changed().hasAny(['handle']) || getAfter(/databases/$(database)/documents/handles/$(request.resource.data.handle)).data.uid == uid)
+        )
+        || (
+          isHead()
+          && changed().hasOnly(['banned'])
+          && request.resource.data.banned is bool
+        );
       allow delete: if false;
     }
 
     match /servers/{sid} {
-      allow read: if signedIn() && request.auth.uid in resource.data.members;
+      allow read: if signedIn() && (isHead() || (notBanned() && request.auth.uid in resource.data.members));
       allow create: if signedIn()
+        && notBanned()
         && request.resource.data.ownerId == request.auth.uid
         && request.resource.data.members == [request.auth.uid]
         && request.resource.data.name is string
         && request.resource.data.name.size() > 0
         && request.resource.data.name.size() <= 50;
       allow update: if signedIn() && (
-        (hasDocPerm(resource.data, 'manage_server') && changed().hasOnly(['name', 'short', 'color']))
-        || (hasDocPerm(resource.data, 'manage_roles') && changed().hasOnly(['roles', 'memberRoles', 'memberPerms']))
-        || (
-          changed().hasOnly(['members'])
-          && request.resource.data.members.removeAll(resource.data.members).hasOnly([request.auth.uid])
-          && resource.data.members.removeAll(request.resource.data.members).size() == 0
-        )
-        || (
-          hasDocPerm(resource.data, 'kick_members')
-          && changed().hasOnly(['members', 'memberRoles', 'memberPerms'])
-          && request.resource.data.members.removeAll(resource.data.members).size() == 0
-          && resource.data.ownerId in request.resource.data.members
-        )
+        isHead()
+        || (notBanned() && (
+          (hasDocPerm(resource.data, 'manage_server') && changed().hasOnly(['name', 'short', 'color']))
+          || (
+            hasDocPerm(resource.data, 'manage_roles')
+            && changed().hasOnly(['roles', 'memberRoles', 'memberPerms'])
+            && noSelfEscalation()
+          )
+          || (
+            changed().hasOnly(['members'])
+            && request.resource.data.members.removeAll(resource.data.members).hasOnly([request.auth.uid])
+            && resource.data.members.removeAll(request.resource.data.members).size() == 0
+          )
+          || (
+            hasDocPerm(resource.data, 'kick_members')
+            && changed().hasOnly(['members', 'memberRoles', 'memberPerms'])
+            && request.resource.data.members.removeAll(resource.data.members).size() == 0
+            && resource.data.ownerId in request.resource.data.members
+            && kickAllowed()
+          )
+        ))
       );
-      allow delete: if signedIn() && resource.data.ownerId == request.auth.uid;
+      allow delete: if signedIn() && (isHead() || resource.data.ownerId == request.auth.uid);
 
       match /channels/{cid} {
-        allow read: if isServerMember(sid);
+        allow read: if canReadServer(sid);
         allow create: if hasServerPerm(sid, 'manage_channels')
           && request.resource.data.name is string
           && request.resource.data.name.size() > 0
@@ -111,13 +189,13 @@ service cloud.firestore {
         allow delete: if hasServerPerm(sid, 'manage_channels');
 
         match /messages/{mid} {
-          allow read: if isServerMember(sid);
+          allow read: if canReadServer(sid);
           allow create: if isServerMember(sid) && validMessage();
           allow delete: if signedIn() && (resource.data.authorId == request.auth.uid || hasServerPerm(sid, 'manage_messages'));
         }
 
         match /voice/{uid} {
-          allow read: if isServerMember(sid);
+          allow read: if canReadServer(sid);
           allow create, update: if isServerMember(sid)
             && request.auth.uid == uid
             && request.resource.data.keys().hasOnly(['sessionId', 'muted', 'deafened', 'camera', 'lastSeen'])
@@ -125,11 +203,11 @@ service cloud.firestore {
             && request.resource.data.muted is bool
             && request.resource.data.deafened is bool
             && request.resource.data.camera is bool;
-          allow delete: if signedIn() && request.auth.uid == uid;
+          allow delete: if signedIn() && (request.auth.uid == uid || isHead());
         }
 
         match /signals/{signalId} {
-          allow read: if signedIn() && resource.data.to == request.auth.uid;
+          allow read: if signedIn() && (resource.data.to == request.auth.uid || isHead());
           allow create: if isServerMember(sid)
             && request.resource.data.keys().hasOnly(['from', 'to', 'fromSession', 'toSession', 'type', 'payload', 'ts'])
             && request.resource.data.from == request.auth.uid
@@ -140,7 +218,7 @@ service cloud.firestore {
             && request.resource.data.payload.size() <= 20000
             && request.resource.data.ts == request.time;
           allow delete: if signedIn()
-            && (resource.data.to == request.auth.uid || resource.data.from == request.auth.uid);
+            && (resource.data.to == request.auth.uid || resource.data.from == request.auth.uid || isHead());
         }
       }
     }
@@ -148,6 +226,7 @@ service cloud.firestore {
     match /dms/{dmId} {
       allow read: if signedIn() && request.auth.uid in resource.data.members;
       allow create: if signedIn()
+        && notBanned()
         && request.resource.data.members.size() == 2
         && request.auth.uid in request.resource.data.members
         && request.resource.data.members[0] < request.resource.data.members[1]

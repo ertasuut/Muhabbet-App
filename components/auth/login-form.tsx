@@ -52,7 +52,7 @@ export function LoginForm() {
       />
       <section className="relative flex flex-col justify-between gap-10 px-6 py-8 md:px-12 lg:w-1/2 lg:py-12">
         <span className="text-2xl font-extrabold tracking-tight">
-          muhabbet<span className="text-primary">.</span>
+          Muhabbet<span className="text-primary">.</span>
         </span>
         <div>
           <h1 className="text-balance text-4xl font-extrabold leading-tight tracking-tight md:text-5xl">
