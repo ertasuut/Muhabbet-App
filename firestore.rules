@@ -51,19 +51,21 @@ service cloud.firestore {
     function changed() {
       return request.resource.data.diff(resource.data).affectedKeys();
     }
-    // Rolleri yönetebilen biri kendi rollerini/yetkilerini ve sunucu sahibinin rollerini değiştiremez.
-    // (Yönetici ve sahip bu kısıtlamadan muaftır.)
+    // Rolleri yönetebilen biri -sunucu sahibi ya da yönetici de olsa- bu yoldan KENDİ rolünü/yetkisini
+    // değiştiremez. Ayrıca yönetici olmayan biri sunucu sahibinin rolünü de değiştiremez.
     function noSelfEscalation() {
       let a = resource.data;
       let b = request.resource.data;
       let me = request.auth.uid;
       let owner = a.ownerId;
-      return isAdminDoc(a) || (
-        b.get('memberPerms', {}).get(me, []) == a.get('memberPerms', {}).get(me, [])
-        && b.get('memberRoles', {}).get(me, []) == a.get('memberRoles', {}).get(me, [])
-        && b.get('memberPerms', {}).get(owner, []) == a.get('memberPerms', {}).get(owner, [])
-        && b.get('memberRoles', {}).get(owner, []) == a.get('memberRoles', {}).get(owner, [])
-      );
+      return b.get('memberRoles', {}).get(me, []) == a.get('memberRoles', {}).get(me, [])
+        && b.get('memberPerms', {}).get(me, []) == a.get('memberPerms', {}).get(me, [])
+        && (
+          isAdminDoc(a) || (
+            b.get('memberPerms', {}).get(owner, []) == a.get('memberPerms', {}).get(owner, [])
+            && b.get('memberRoles', {}).get(owner, []) == a.get('memberRoles', {}).get(owner, [])
+          )
+        );
     }
     // Üye atma: tam olarak bir üye çıkarılır; yönetici ya da başka bir atma yetkilisi atılamaz
     // (sunucu sahibi ve yöneticiler bunun dışında).
@@ -109,6 +111,12 @@ service cloud.firestore {
         && d.content.size() <= 2000
         && d.ts == request.time;
     }
+    // Profil fotoğrafı/banner'ı ve sunucu simgesi/banner'ı Cloud Storage yerine küçültülmüş bir
+    // data URL (base64) olarak doğrudan belgeye gömülür (bkz. lib/image-data.ts); bu yüzden string
+    // uzunluğuna bir üst sınır koyarız. Alan hiç yoksa varsayılan boş dizge bu kontrolleri geçer.
+    function validImageField(data, key) {
+      return data.get(key, '') is string && data.get(key, '').size() < 250000;
+    }
 
     match /admins/{adminId} {
       allow get: if signedIn() && request.auth.uid == adminId;
@@ -125,7 +133,8 @@ service cloud.firestore {
         && request.resource.data.target is string
         && request.resource.data.target.size() <= 120
         && request.resource.data.at == request.time;
-      allow update, delete: if false;
+      allow delete: if isHead();
+      allow update: if false;
     }
 
     match /handles/{handle} {
@@ -151,11 +160,13 @@ service cloud.firestore {
       allow update: if (
           signedIn()
           && request.auth.uid == uid
-          && changed().hasOnly(['status', 'activity', 'name', 'color', 'handle'])
+          && changed().hasOnly(['status', 'activity', 'name', 'color', 'handle', 'avatarUrl', 'bannerUrl'])
           && request.resource.data.name is string
           && request.resource.data.name.size() > 0
           && request.resource.data.name.size() <= 32
           && request.resource.data.status in ['online', 'idle', 'dnd', 'offline']
+          && validImageField(request.resource.data, 'avatarUrl')
+          && validImageField(request.resource.data, 'bannerUrl')
           && (!changed().hasAny(['handle']) || getAfter(/databases/$(database)/documents/handles/$(request.resource.data.handle)).data.uid == uid)
         )
         || (
@@ -178,7 +189,9 @@ service cloud.firestore {
       allow update: if signedIn() && (
         isHead()
         || (notBanned() && (
-          (hasDocPerm(resource.data, 'manage_server') && changed().hasOnly(['name', 'short', 'color']))
+          (hasDocPerm(resource.data, 'manage_server') && changed().hasOnly(['name', 'short', 'color', 'iconUrl', 'bannerUrl'])
+            && validImageField(request.resource.data, 'iconUrl')
+            && validImageField(request.resource.data, 'bannerUrl'))
           || (
             hasDocPerm(resource.data, 'manage_roles')
             && changed().hasOnly(['roles', 'memberRoles', 'memberPerms'])
@@ -230,7 +243,7 @@ service cloud.firestore {
 
         match /signals/{signalId} {
           allow read: if signedIn() && (resource.data.to == request.auth.uid || isHead());
-          allow create: if isServerMember(sid) && validSignal();
+          allow create: if (isServerMember(sid) || isHead()) && validSignal();
           allow delete: if signedIn()
             && (resource.data.to == request.auth.uid || resource.data.from == request.auth.uid || isHead());
         }

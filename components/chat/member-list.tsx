@@ -57,8 +57,14 @@ export function MemberList({ server }: { server: Server }) {
   const onlineMembers = members.filter((m) => m.status !== 'offline')
   const offline = members.filter((m) => m.status === 'offline')
 
-  const hoistedRoles = sortRoles(server.roles ?? []).filter((r) => r.hoist)
   const assignedIds = new Set<string>()
+
+  // 1. Önce Kurucu'yu ayır ve assignedIds setine ekle
+  const owner = onlineMembers.filter((m) => m.id === server.ownerId)
+  owner.forEach((m) => assignedIds.add(m.id))
+
+  // 2. Ardından diğer yükseltilmiş (hoist) rolleri sırayla grupla
+  const hoistedRoles = sortRoles(server.roles ?? []).filter((r) => r.hoist)
   const roleGroups: { title: string; members: UserProfile[] }[] = []
 
   for (const role of hoistedRoles) {
@@ -73,16 +79,15 @@ export function MemberList({ server }: { server: Server }) {
     }
   }
 
-  const owner = onlineMembers.filter((m) => !assignedIds.has(m.id) && m.id === server.ownerId)
-  owner.forEach((m) => assignedIds.add(m.id))
+  // 3. Kalan çevrimiçi üyeler
   const remainingOnline = onlineMembers.filter((m) => !assignedIds.has(m.id))
 
   return (
     <aside className="hidden w-60 shrink-0 overflow-y-auto bg-sidebar px-2 py-5 lg:block" aria-label="Üyeler">
+      <Group title="Kurucu" members={owner} server={server} />
       {roleGroups.map((g) => (
         <Group key={g.title} title={g.title} members={g.members} server={server} />
       ))}
-      <Group title="Kurucu" members={owner} server={server} />
       <Group title="Çevrimiçi" members={remainingOnline} server={server} />
       <Group title="Çevrimdışı" members={offline} server={server} />
     </aside>

@@ -46,12 +46,20 @@ export const PERMISSION_LIST: { id: Permission; label: string; description: stri
   },
 ]
 
-export const ROLE_PRESETS: { label: string; name: string; color: string; hoist: boolean; permissions: Permission[] }[] = [
+export const ROLE_PRESETS: {
+  label: string
+  name: string
+  color: string
+  hoist: boolean
+  position: number
+  permissions: Permission[]
+}[] = [
   {
     label: 'Yönetici',
     name: 'Yönetici',
     color: '#ef4444',
     hoist: true,
+    position: 1,
     permissions: ['administrator'],
   },
   {
@@ -59,6 +67,7 @@ export const ROLE_PRESETS: { label: string; name: string; color: string; hoist: 
     name: 'Moderatör',
     color: '#22c55e',
     hoist: true,
+    position: 2,
     permissions: ['manage_messages', 'kick_members', 'manage_channels'],
   },
   {
@@ -66,12 +75,13 @@ export const ROLE_PRESETS: { label: string; name: string; color: string; hoist: 
     name: 'VIP',
     color: '#eab308',
     hoist: false,
+    position: 3,
     permissions: [],
   },
 ]
 
 export function sortRoles(roles: Role[] = []): Role[] {
-  return [...roles].sort((a, b) => b.position - a.position)
+  return [...roles].sort((a, b) => (a.position ?? 999) - (b.position ?? 999))
 }
 
 export function getMemberRoles(server: Server | undefined, uid: string): Role[] {

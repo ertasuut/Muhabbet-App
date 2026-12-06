@@ -140,13 +140,13 @@ export function VoiceMediaProvider({ children }: { children: ReactNode }) {
   const [version, setVersion] = useState(0)
   const [error, setError] = useState<string | null>(null)
 
-  // Kanal sesi önceliklidir; kanalda değilsek DM görüşmesi kullanılır.
   const roomBase = voice
     ? `servers/${voice.serverId}/channels/${voice.channelId}`
     : dm.call
       ? `dms/${dm.call.dmId}`
       : null
   const kind: 'channel' | 'dm' | null = voice ? 'channel' : dm.call ? 'dm' : null
+  const isStealth = voice?.stealth === true
 
   const leaveRef = useRef<() => void>(() => {})
   leaveRef.current = () => {
@@ -159,7 +159,6 @@ export function VoiceMediaProvider({ children }: { children: ReactNode }) {
     else dm.toggle(key)
   }
 
-  // Kanal sesine girilince DM görüşmesi kapanır.
   useEffect(() => {
     if (voice && dm.call) dm.end()
   }, [voice, dm])
@@ -178,6 +177,7 @@ export function VoiceMediaProvider({ children }: { children: ReactNode }) {
         echoCancellation: p.echoCancellation,
         noiseSuppression: p.noiseSuppression,
         autoGainControl: p.autoGainControl,
+        stealth: isStealth,
       },
     )
     sessionRef.current = session
@@ -191,7 +191,7 @@ export function VoiceMediaProvider({ children }: { children: ReactNode }) {
       if (sessionRef.current === session) sessionRef.current = null
       setVersion((v) => v + 1)
     }
-  }, [roomBase, me.id])
+  }, [roomBase, me.id, isStealth])
 
   const source = voice ?? dm.call
   const muted = source?.muted ?? false

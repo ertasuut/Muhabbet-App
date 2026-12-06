@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
-import { RefreshCw, X } from 'lucide-react'
+import { Eye, RefreshCw, Trash2, X } from 'lucide-react'
 import {
   addDoc,
   collection,
@@ -19,6 +19,7 @@ import {
 import { getDb } from '@/lib/firebase'
 import { authErrorMessage, useAuth } from '@/components/auth/auth-provider'
 import { toMillis } from '@/lib/types'
+import { useChat } from './store'
 
 type UserRow = { id: string; name: string; handle: string; banned: boolean }
 type ServerRow = { id: string; name: string; members: number }
@@ -54,10 +55,21 @@ async function wipeServer(serverId: string) {
   await deleteDoc(doc(db, 'servers', serverId))
 }
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
+function Section({
+  title,
+  action,
+  children,
+}: {
+  title: string
+  action?: React.ReactNode
+  children: React.ReactNode
+}) {
   return (
     <section className="flex flex-col gap-2">
-      <h3 className="text-xs font-bold uppercase tracking-wider text-muted-foreground">{title}</h3>
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-xs font-bold uppercase tracking-wider text-muted-foreground">{title}</h3>
+        {action}
+      </div>
       {children}
     </section>
   )
@@ -65,6 +77,7 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 
 export function HeadminPanel({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { profile } = useAuth()
+  const { openServer } = useChat()
   const ref = useRef<HTMLDialogElement>(null)
   const id = useId()
   const [loading, setLoading] = useState(false)
@@ -172,6 +185,38 @@ export function HeadminPanel({ open, onClose }: { open: boolean; onClose: () => 
     }
   }
 
+  const removeLog = async (logId: string) => {
+    setBusy(logId)
+    setError(null)
+    try {
+      await deleteDoc(doc(getDb(), 'auditLogs', logId))
+      setLogs((prev) => prev.filter((item) => item.id !== logId))
+    } catch (err) {
+      setError(authErrorMessage(err))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const clearAllLogs = async () => {
+    if (!window.confirm('Tüm işlem günlüğü kayıtları kalıcı olarak silinecek. Emin misin?')) return
+    setBusy('clear-logs')
+    setError(null)
+    try {
+      await wipeCollection('auditLogs')
+      setLogs([])
+    } catch (err) {
+      setError(authErrorMessage(err))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const inspectServer = (serverId: string) => {
+    onClose()
+    openServer(serverId)
+  }
+
   const fmt = (ms: number) =>
     new Date(ms).toLocaleString('tr-TR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
 
@@ -206,7 +251,7 @@ export function HeadminPanel({ open, onClose }: { open: boolean; onClose: () => 
 
         <div className="flex flex-col gap-6 overflow-y-auto px-6 py-5">
           {error && (
-            <p role="alert" className="text-sm text-dnd">
+            <p role="alert" className="rounded-lg bg-dnd/10 px-3 py-2 text-sm text-dnd">
               {error}
             </p>
           )}
@@ -253,8 +298,18 @@ export function HeadminPanel({ open, onClose }: { open: boolean; onClose: () => 
                   <button
                     type="button"
                     disabled={busy === s.id}
+                    onClick={() => inspectServer(s.id)}
+                    title="Üye olmadan sunucuya göz at"
+                    className="flex cursor-pointer items-center gap-1 rounded-lg bg-secondary px-3 py-1.5 text-xs font-semibold hover:opacity-90 disabled:opacity-60"
+                  >
+                    <Eye className="pointer-events-none size-3.5" aria-hidden="true" />
+                    Gözat
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy === s.id}
                     onClick={() => void removeServer(s)}
-                    className="rounded-lg bg-secondary px-3 py-1.5 text-xs font-semibold text-dnd hover:opacity-90 disabled:opacity-60"
+                    className="cursor-pointer rounded-lg bg-secondary px-3 py-1.5 text-xs font-semibold text-dnd hover:opacity-90 disabled:opacity-60"
                   >
                     {busy === s.id ? 'Siliniyor...' : 'Sil'}
                   </button>
@@ -264,13 +319,45 @@ export function HeadminPanel({ open, onClose }: { open: boolean; onClose: () => 
             </ul>
           </Section>
 
-          <Section title="İşlem günlüğü">
+          <Section
+            title="İşlem günlüğü"
+            action={
+              logs.length > 0 && (
+                <button
+                  type="button"
+                  disabled={busy === 'clear-logs'}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    void clearAllLogs()
+                  }}
+                  className="cursor-pointer rounded-md px-2 py-1 text-xs font-semibold text-dnd hover:bg-dnd/10 disabled:opacity-60"
+                >
+                  {busy === 'clear-logs' ? 'Temizleniyor...' : 'Günlüğü temizle'}
+                </button>
+              )
+            }
+          >
             <ul className="flex flex-col gap-1 text-sm">
               {logs.map((l) => (
-                <li key={l.id}>
-                  <span className="text-muted-foreground">{fmt(l.at)} · </span>
-                  {l.action}
-                  {l.target && <span className="text-muted-foreground"> · {l.target}</span>}
+                <li key={l.id} className="group flex items-center justify-between gap-2 rounded-md px-1 py-0.5 hover:bg-accent/40">
+                  <span className="min-w-0 truncate">
+                    <span className="text-muted-foreground">{fmt(l.at)} · </span>
+                    {l.action}
+                    {l.target && <span className="text-muted-foreground"> · {l.target}</span>}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={busy === l.id || busy === 'clear-logs'}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      void removeLog(l.id)
+                    }}
+                    aria-label="Kaydı sil"
+                    title="Kaydı sil"
+                    className="shrink-0 cursor-pointer rounded p-1.5 text-muted-foreground opacity-70 hover:text-dnd hover:opacity-100 disabled:opacity-40"
+                  >
+                    <Trash2 className="pointer-events-none size-3.5" aria-hidden="true" />
+                  </button>
                 </li>
               ))}
               {logs.length === 0 && !loading && <li className="text-muted-foreground">Henüz kayıt yok.</li>}

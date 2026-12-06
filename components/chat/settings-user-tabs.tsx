@@ -8,6 +8,7 @@ import { playCueSound, useUserSettings, type AppTheme, type FontSizeOption, type
 import { authErrorMessage, useAuth } from '@/components/auth/auth-provider'
 import { useChat } from './store'
 import { UserAvatar } from './user-avatar'
+import { ImageUploadOverlay } from './image-upload-overlay'
 import { ColorSwatches, SectionTitle, SettingRow, SettingsCard, ToggleSwitch, UnsavedChangesBar } from './settings-controls'
 
 const STATUS_OPTIONS: Status[] = ['online', 'idle', 'dnd', 'offline']
@@ -27,7 +28,7 @@ function maskEmail(email: string) {
 
 export function AccountTab() {
   const { me } = useChat()
-  const { user, updateProfile, setStatus } = useAuth()
+  const { user, updateProfile, setStatus, setAvatarImage, setBannerImage } = useAuth()
   const [name, setName] = useState(me.name)
   const [handle, setHandle] = useState(me.handle)
   const [status, setDraftStatus] = useState<Status>(me.status)
@@ -70,11 +71,15 @@ export function AccountTab() {
       <SectionTitle title="Hesabım" description="Hesap bilgilerini, kullanıcı adını ve çevrimiçi durumunu yönet." />
 
       <div className="overflow-hidden rounded-xl border border-border bg-card">
-        <div className="h-24" style={{ backgroundColor: me.color }} />
+        <div className="relative h-24" style={!me.bannerUrl ? { backgroundColor: me.color } : undefined}>
+          {me.bannerUrl && <img src={me.bannerUrl} alt="" className="absolute inset-0 size-full rounded-t-xl object-cover" />}
+          <ImageUploadOverlay label="Profil banner görseli yükle" rounded="xl" onPick={setBannerImage} />
+        </div>
         <div className="px-5 pb-5">
           <div className="-mt-10 mb-4 flex flex-wrap items-end justify-between gap-3">
-            <div className="rounded-full bg-card p-1.5">
+            <div className="relative rounded-full bg-card p-1.5">
               <UserAvatar user={{ ...me, status }} size="xl" ringClass="ring-card" />
+              <ImageUploadOverlay label="Profil fotoğrafı yükle" rounded="full" onPick={setAvatarImage} />
             </div>
             {savedNotice && (
               <span className="inline-flex items-center gap-1 rounded-full bg-online/15 px-3 py-1 text-xs font-semibold text-online">
@@ -214,7 +219,11 @@ export function ProfileTab() {
       <div className="grid gap-6 lg:grid-cols-[1fr_280px]">
         <div className="flex flex-col gap-5">
           <SettingsCard>
-            <p className="mb-3 text-xs font-bold uppercase tracking-wider text-muted-foreground">Avatar & Banner Rengi</p>
+            <p className="mb-3 text-xs font-bold uppercase tracking-wider text-muted-foreground">Avatar Rengi</p>
+            <p className="mb-3 text-xs text-muted-foreground">
+              Profil fotoğrafı ve banner yüklemediğinde baş harflerinin arka planı olarak kullanılır. Görsel yüklemek için
+              Hesabım sekmesindeki profil fotoğrafının veya banner&apos;ın üzerine gel.
+            </p>
             <ColorSwatches colors={AVATAR_COLORS} value={color} onChange={setColor} />
           </SettingsCard>
 
@@ -237,7 +246,9 @@ export function ProfileTab() {
         <div>
           <p className="mb-2 text-xs font-bold uppercase tracking-wider text-muted-foreground">Canlı Önizleme</p>
           <div className="overflow-hidden rounded-xl border border-border bg-panel shadow-lg">
-            <div className="h-16 transition-colors" style={{ backgroundColor: color }} />
+            <div className="relative h-16" style={!me.bannerUrl ? { backgroundColor: color } : undefined}>
+              {me.bannerUrl && <img src={me.bannerUrl} alt="" className="absolute inset-0 size-full object-cover" />}
+            </div>
             <div className="px-4 pb-4">
               <div className="-mt-8 mb-3 inline-block rounded-full bg-panel p-1">
                 <UserAvatar user={{ ...me, color, activity: activity.trim() || undefined }} size="lg" ringClass="ring-panel" />

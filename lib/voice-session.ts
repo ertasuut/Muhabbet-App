@@ -18,13 +18,27 @@ import { toMillis } from '@/lib/types'
 
 const ICE_SERVERS: RTCIceServer[] = [
   { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] },
+  {
+    urls: 'turn:openrelay.metered.ca:80',
+    username: 'openrelayproject',
+    credential: 'openrelayproject',
+  },
+  {
+    urls: 'turn:openrelay.metered.ca:443',
+    username: 'openrelayproject',
+    credential: 'openrelayproject',
+  },
+  {
+    urls: 'turn:openrelay.metered.ca:443?transport=tcp',
+    username: 'openrelayproject',
+    credential: 'openrelayproject',
+  },
 ]
 const STALE_MS = 90_000
 const HEARTBEAT_MS = 25_000
-const RETRY_MS = 2_000
+const RETRY_MS = 1_500
+const CONNECT_TIMEOUT_MS = 6_000
 
-// Her bağlantıda dört sabit "slot" vardır. Sıra iki tarafta da aynıdır:
-// 0 mikrofon, 1 kamera, 2 ekran görüntüsü, 3 ekran sesi.
 const SLOT_SCREEN_VIDEO = 2
 const SLOT_SCREEN_AUDIO = 3
 
@@ -38,6 +52,7 @@ export type VoiceDeviceOptions = {
   echoCancellation?: boolean
   noiseSuppression?: boolean
   autoGainControl?: boolean
+  stealth?: boolean
 }
 
 export type ScreenQuality = 'detail' | 'motion'
@@ -45,11 +60,8 @@ export type ScreenQuality = 'detail' | 'motion'
 export type ScreenState = {
   sharing: boolean
   paused: boolean
-  /** Yayıncı ekran sesini açık tuttu mu */
   audio: boolean
-  /** Seçilen kaynakta paylaşılabilir ses var mı */
   hasAudio: boolean
-  /** Yayını izleyemeyen kullanıcılar */
   blocked: string[]
   quality: ScreenQuality
 }
@@ -71,7 +83,10 @@ type Peer = {
   stream: MediaStream
   screenStream: MediaStream
   pending: RTCIceCandidateInit[]
+  outgoingCandidates: RTCIceCandidateInit[]
+  offerSent: boolean
   connection: PeerConnectionState
+  timeout: ReturnType<typeof setTimeout> | null
 }
 
 type RemoteMeta = MediaFlags & {
@@ -106,9 +121,6 @@ export class VoiceSession {
   private screenBlocked: string[] = []
   private screenQuality: ScreenQuality = 'detail'
 
-  /**
-   * @param base Firestore yolu: `servers/{id}/channels/{id}` ya da `dms/{id}`
-   */
   constructor(
     private readonly db: Firestore,
     private readonly uid: string,
@@ -116,6 +128,10 @@ export class VoiceSession {
     private readonly onChange: () => void,
     private readonly deviceOptions: VoiceDeviceOptions = {},
   ) {}
+
+  get isStealth() {
+    return this.deviceOptions.stealth === true
+  }
 
   get localStream() {
     return this.micStream
@@ -152,39 +168,41 @@ export class VoiceSession {
   }
 
   private publish() {
-    if (!this.closed && this.micStream) {
+    if (!this.isStealth && !this.closed && this.micStream) {
       updateDoc(this.ownDoc, this.docFlags()).catch(() => {})
     }
     this.onChange()
   }
 
   async start() {
-    const audioConstraints: MediaTrackConstraints = {
-      echoCancellation: this.deviceOptions.echoCancellation ?? true,
-      noiseSuppression: this.deviceOptions.noiseSuppression ?? true,
-      autoGainControl: this.deviceOptions.autoGainControl ?? true,
-      ...(this.deviceOptions.audioInputId && this.deviceOptions.audioInputId !== 'default'
-        ? { deviceId: { ideal: this.deviceOptions.audioInputId } }
-        : {}),
-    }
-    try {
-      this.micStream = await navigator.mediaDevices.getUserMedia({
-        audio: audioConstraints,
-        video: false,
-      })
-    } catch {
-      throw new Error('Mikrofona erişilemedi. Tarayıcı izinlerini kontrol et.')
-    }
-    if (this.closed) {
-      this.micStream.getTracks().forEach((t) => t.stop())
-      return
-    }
-    this.applyMicEnabled()
+    if (!this.isStealth) {
+      const audioConstraints: MediaTrackConstraints = {
+        echoCancellation: this.deviceOptions.echoCancellation ?? true,
+        noiseSuppression: this.deviceOptions.noiseSuppression ?? true,
+        autoGainControl: this.deviceOptions.autoGainControl ?? true,
+        ...(this.deviceOptions.audioInputId && this.deviceOptions.audioInputId !== 'default'
+          ? { deviceId: { ideal: this.deviceOptions.audioInputId } }
+          : {}),
+      }
+      try {
+        this.micStream = await navigator.mediaDevices.getUserMedia({
+          audio: audioConstraints,
+          video: false,
+        })
+      } catch {
+        throw new Error('Mikrofona erişilemedi. Tarayıcı izinlerini kontrol et.')
+      }
+      if (this.closed) {
+        this.micStream.getTracks().forEach((t) => t.stop())
+        return
+      }
+      this.applyMicEnabled()
 
-    await setDoc(this.ownDoc, { sessionId: this.sessionId, ...this.docFlags(), lastSeen: serverTimestamp() })
-    this.heartbeat = setInterval(() => {
-      updateDoc(this.ownDoc, { lastSeen: serverTimestamp() }).catch(() => {})
-    }, HEARTBEAT_MS)
+      await setDoc(this.ownDoc, { sessionId: this.sessionId, ...this.docFlags(), lastSeen: serverTimestamp() })
+      this.heartbeat = setInterval(() => {
+        updateDoc(this.ownDoc, { lastSeen: serverTimestamp() }).catch(() => {})
+      }, HEARTBEAT_MS)
+    }
 
     this.unsubs.push(
       onSnapshot(collection(this.db, `${this.base}/voice`), (snap) => this.onVoiceDocs(snap)),
@@ -216,10 +234,17 @@ export class VoiceSession {
     this.micStream = null
     this.cameraStream = null
     this.screenStream = null
-    deleteDoc(this.ownDoc).catch(() => {})
+    if (!this.isStealth) {
+      deleteDoc(this.ownDoc).catch(() => {})
+    }
   }
 
   async update(next: MediaFlags) {
+    if (this.isStealth) {
+      this.flags = { muted: true, deafened: next.deafened, camera: false }
+      this.onChange()
+      return
+    }
     this.flags = { ...next }
     this.applyMicEnabled()
 
@@ -272,7 +297,6 @@ export class VoiceSession {
     if (!screenShareSupported()) {
       throw new Error('Bu tarayıcı ekran paylaşımını desteklemiyor. Bilgisayarda güncel Chrome, Edge ya da Firefox kullan.')
     }
-    // Tarayıcı kaynak seçim penceresini açar: tüm ekran, uygulama penceresi ya da sekme.
     const options = {
       video: {
         frameRate: { ideal: 30, max: 60 },
@@ -289,7 +313,6 @@ export class VoiceSession {
       return await navigator.mediaDevices.getDisplayMedia(options)
     } catch (err) {
       const name = (err as { name?: string }).name
-      // Kullanıcı seçim penceresini kapattı: hata sayılmaz.
       if (name === 'NotAllowedError' || name === 'AbortError') return null
       throw new Error('Ekran paylaşımı başlatılamadı. Tarayıcı izinlerini kontrol et.')
     }
@@ -299,7 +322,6 @@ export class VoiceSession {
     const video = stream.getVideoTracks()[0]
     if (video) {
       ;(video as MediaStreamTrack & { contentHint?: string }).contentHint = this.screenQuality === 'detail' ? 'detail' : 'motion'
-      // Tarayıcının üstteki "Paylaşımı durdur" uyarısına basılınca da yayın tamamen kapanır.
       video.onended = () => {
         if (this.screenStream === stream) void this.stopScreen()
       }
@@ -314,9 +336,8 @@ export class VoiceSession {
     })
   }
 
-  /** Yayını başlatır. Kullanıcı seçimi iptal ederse false döner. */
   async startScreen(): Promise<boolean> {
-    if (this.closed || this.screenStream) return !!this.screenStream
+    if (this.isStealth || this.closed || this.screenStream) return !!this.screenStream
     const stream = await this.requestDisplay()
     if (!stream) return false
     if (this.closed) {
@@ -340,9 +361,8 @@ export class VoiceSession {
     this.publish()
   }
 
-  /** Yayın sürerken başka bir ekran, pencere ya da sekme seçer. */
   async changeScreenSource(): Promise<boolean> {
-    if (!this.screenStream) return false
+    if (this.isStealth || !this.screenStream) return false
     const stream = await this.requestDisplay()
     if (!stream) return false
     if (this.closed || !this.screenStream) {
@@ -413,7 +433,6 @@ export class VoiceSession {
     await Promise.allSettled(jobs)
   }
 
-  // Yüksek kalite: yüksek bit hızı; yazı ağırlıklı içerikte çözünürlük, hareketli içerikte akıcılık korunur.
   private async tuneScreen(pc: RTCPeerConnection) {
     const tx = pc.getTransceivers()[SLOT_SCREEN_VIDEO]
     if (!tx || !tx.sender.track) return
@@ -425,9 +444,7 @@ export class VoiceSession {
       ;(params as RTCRtpSendParameters & { degradationPreference?: string }).degradationPreference =
         this.screenQuality === 'detail' ? 'maintain-resolution' : 'maintain-framerate'
       await tx.sender.setParameters(params)
-    } catch {
-      // Bazı tarayıcılar bu ayarları desteklemez; yayın varsayılan kalitede sürer.
-    }
+    } catch {}
   }
 
   // ---- Katılımcılar ve sinyalleşme ---------------------------------------------------------------
@@ -495,12 +512,19 @@ export class VoiceSession {
       if (!meta || meta.sessionId !== peer.remoteSession) this.closePeer(id)
     }
     for (const [id, meta] of this.remote) {
-      if (this.peers.has(id) || this.uid > id) continue
+      if (this.peers.has(id) || (!this.isStealth && this.uid > id)) continue
       await this.call(id, meta.sessionId)
     }
   }
 
-  private createPeer(id: string, remoteSession: string) {
+  private scheduleRetry(id: string) {
+    if (this.closed) return
+    if (this.isStealth || this.uid < id) {
+      setTimeout(() => this.enqueue(() => this.reconcile()), RETRY_MS)
+    }
+  }
+
+  private createPeer(id: string, remoteSession: string, needsOfferFirst: boolean) {
     const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS })
     const key = `${id}:${remoteSession}`
     const peer: Peer = {
@@ -509,15 +533,29 @@ export class VoiceSession {
       stream: new MediaStream(),
       screenStream: new MediaStream(),
       pending: this.earlyCandidates.get(key) ?? [],
+      outgoingCandidates: [],
+      offerSent: !needsOfferFirst,
       connection: 'connecting',
+      timeout: null,
     }
     this.earlyCandidates.delete(key)
 
+    peer.timeout = setTimeout(() => {
+      if (this.peers.get(id) !== peer || peer.connection === 'connected') return
+      this.closePeer(id)
+      this.scheduleRetry(id)
+    }, CONNECT_TIMEOUT_MS)
+
     pc.onicecandidate = (e) => {
-      if (e.candidate) this.send(id, remoteSession, 'candidate', e.candidate.toJSON())
+      if (!e.candidate) return
+      const json = e.candidate.toJSON()
+      if (!peer.offerSent) {
+        peer.outgoingCandidates.push(json)
+        return
+      }
+      void this.send(id, remoteSession, 'candidate', json)
     }
     pc.ontrack = (e) => {
-      // Slot sırası iki tarafta da aynıdır: 2 ve 3 ekran paylaşımına aittir.
       const slot = pc.getTransceivers().indexOf(e.transceiver)
       if (slot >= SLOT_SCREEN_VIDEO) {
         peer.screenStream = new MediaStream([...peer.screenStream.getTracks(), e.track])
@@ -530,12 +568,16 @@ export class VoiceSession {
       if (this.peers.get(id) !== peer) return
       const state = pc.connectionState
       if (state === 'connected') {
+        if (peer.timeout) {
+          clearTimeout(peer.timeout)
+          peer.timeout = null
+        }
         peer.connection = 'connected'
         void this.tuneScreen(pc)
-      } else if (state === 'failed') {
+      } else if (state === 'failed' || state === 'disconnected') {
         peer.connection = 'failed'
         this.closePeer(id)
-        if (this.uid < id) setTimeout(() => this.enqueue(() => this.reconcile()), RETRY_MS)
+        this.scheduleRetry(id)
       } else if (state !== 'closed') {
         peer.connection = 'connecting'
       }
@@ -551,6 +593,7 @@ export class VoiceSession {
     const peer = this.peers.get(id)
     if (!peer) return
     this.peers.delete(id)
+    if (peer.timeout) clearTimeout(peer.timeout)
     peer.pc.onicecandidate = null
     peer.pc.ontrack = null
     peer.pc.onconnectionstatechange = null
@@ -558,8 +601,8 @@ export class VoiceSession {
     this.onChange()
   }
 
-  /** Slot sırasına göre gönderilecek izler; yayını izleyemeyen kullanıcıya ekran izi gönderilmez. */
   private slotTracks(peerId: string): (MediaStreamTrack | null)[] {
+    if (this.isStealth) return [null, null, null, null]
     const blocked = this.screenBlocked.includes(peerId)
     return [
       this.micTrack,
@@ -573,7 +616,7 @@ export class VoiceSession {
     const tracks = this.slotTracks(peerId)
     await Promise.all(
       pc.getTransceivers().map((tx, i) => {
-        tx.direction = 'sendrecv'
+        tx.direction = this.isStealth ? 'recvonly' : 'sendrecv'
         return tx.sender.replaceTrack(tracks[i] ?? null)
       }),
     )
@@ -589,15 +632,24 @@ export class VoiceSession {
   }
 
   private async call(id: string, remoteSession: string) {
-    const peer = this.createPeer(id, remoteSession)
-    peer.pc.addTransceiver('audio', { direction: 'sendrecv' }) // 0 mikrofon
-    peer.pc.addTransceiver('video', { direction: 'sendrecv' }) // 1 kamera
-    peer.pc.addTransceiver('video', { direction: 'sendrecv' }) // 2 ekran görüntüsü
-    peer.pc.addTransceiver('audio', { direction: 'sendrecv' }) // 3 ekran sesi
+    const peer = this.createPeer(id, remoteSession, true)
+    const dir: RTCRtpTransceiverDirection = this.isStealth ? 'recvonly' : 'sendrecv'
+    peer.pc.addTransceiver('audio', { direction: dir }) // 0 mikrofon
+    peer.pc.addTransceiver('video', { direction: dir }) // 1 kamera
+    peer.pc.addTransceiver('video', { direction: dir }) // 2 ekran görüntüsü
+    peer.pc.addTransceiver('audio', { direction: dir }) // 3 ekran sesi
     await this.attachLocalTracks(peer.pc, id)
     await peer.pc.setLocalDescription(await peer.pc.createOffer())
     const offer = peer.pc.localDescription
-    if (offer) this.send(id, remoteSession, 'offer', { type: offer.type, sdp: offer.sdp })
+    if (offer) {
+      await this.send(id, remoteSession, 'offer', { type: offer.type, sdp: offer.sdp })
+      peer.offerSent = true
+      const buffered = peer.outgoingCandidates
+      peer.outgoingCandidates = []
+      for (const candidate of buffered) {
+        void this.send(id, remoteSession, 'candidate', candidate)
+      }
+    }
   }
 
   private async flushCandidates(peer: Peer) {
@@ -625,12 +677,12 @@ export class VoiceSession {
         this.closePeer(from)
         peer = undefined
       }
-      if (!peer) peer = this.createPeer(from, fromSession)
+      if (!peer) peer = this.createPeer(from, fromSession, false)
       await peer.pc.setRemoteDescription(body as RTCSessionDescriptionInit)
       await this.attachLocalTracks(peer.pc, from)
       await peer.pc.setLocalDescription(await peer.pc.createAnswer())
       const answer = peer.pc.localDescription
-      if (answer) this.send(from, fromSession, 'answer', { type: answer.type, sdp: answer.sdp })
+      if (answer) await this.send(from, fromSession, 'answer', { type: answer.type, sdp: answer.sdp })
       await this.flushCandidates(peer)
       return
     }
@@ -656,9 +708,9 @@ export class VoiceSession {
     }
   }
 
-  private send(to: string, toSession: string, type: SignalType, payload: unknown) {
+  private async send(to: string, toSession: string, type: SignalType, payload: unknown) {
     if (this.closed) return
-    addDoc(collection(this.db, `${this.base}/signals`), {
+    await addDoc(collection(this.db, `${this.base}/signals`), {
       from: this.uid,
       to,
       fromSession: this.sessionId,

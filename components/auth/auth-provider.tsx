@@ -12,6 +12,7 @@ import {
 } from 'firebase/auth'
 import { doc, getDoc, onSnapshot, serverTimestamp, updateDoc, writeBatch } from 'firebase/firestore'
 import { firebaseConfigured, getDb, getFirebaseAuth } from '@/lib/firebase'
+import { prepareImageDataUrl } from '@/lib/image-data'
 import { HANDLE_PATTERN, randomColor, toProfile, type Status, type UserProfile } from '@/lib/types'
 
 type SignUpInput = { email: string; password: string; name: string; handle: string }
@@ -25,6 +26,8 @@ type AuthContextValue = {
   signOut: () => Promise<void>
   setStatus: (status: Status) => Promise<void>
   updateProfile: (updates: { name?: string; handle?: string; color?: string; activity?: string }) => Promise<void>
+  setAvatarImage: (file: File) => Promise<void>
+  setBannerImage: (file: File) => Promise<void>
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null)
@@ -207,9 +210,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [user, profile],
   )
 
+  // Görsel, Cloud Storage'a değil küçültülmüş bir data URL olarak doğrudan kullanıcı belgesine yazılır
+  // (bkz. lib/image-data.ts). Böylece proje ücretsiz Spark planında kalabilir.
+  const setAvatarImage = useCallback(
+    async (file: File) => {
+      if (!user) return
+      const url = await prepareImageDataUrl(file, 'avatar')
+      await updateDoc(doc(getDb(), 'users', user.uid), { avatarUrl: url }).catch((err) => {
+        throw new Error(authErrorMessage(err))
+      })
+    },
+    [user],
+  )
+
+  const setBannerImage = useCallback(
+    async (file: File) => {
+      if (!user) return
+      const url = await prepareImageDataUrl(file, 'userBanner')
+      await updateDoc(doc(getDb(), 'users', user.uid), { bannerUrl: url }).catch((err) => {
+        throw new Error(authErrorMessage(err))
+      })
+    },
+    [user],
+  )
+
   const value = useMemo(
-    () => ({ user, profile, loading, signIn, signUp, signOut, setStatus, updateProfile }),
-    [user, profile, loading, signIn, signUp, signOut, setStatus, updateProfile],
+    () => ({ user, profile, loading, signIn, signUp, signOut, setStatus, updateProfile, setAvatarImage, setBannerImage }),
+    [user, profile, loading, signIn, signUp, signOut, setStatus, updateProfile, setAvatarImage, setBannerImage],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

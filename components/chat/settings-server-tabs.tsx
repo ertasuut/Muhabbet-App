@@ -3,11 +3,13 @@
 import { useEffect, useState } from 'react'
 import { ArrowDown, ArrowUp, Check, Copy, Crown, Hash, Plus, Shield, Trash2, UserMinus, Volume2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { prepareImageDataUrl } from '@/lib/image-data'
 import { AVATAR_COLORS, initials, statusLabel, type Permission, type Role, type Server } from '@/lib/types'
 import { PERMISSION_LIST, ROLE_PRESETS, getMemberRoles, getTopRole, hasPermission, sortRoles } from '@/lib/permissions'
 import { authErrorMessage } from '@/components/auth/auth-provider'
 import { useChat, useUsers } from './store'
 import { UserAvatar } from './user-avatar'
+import { ImageUploadOverlay } from './image-upload-overlay'
 import { ColorSwatches, SectionTitle, SettingRow, SettingsCard, ToggleSwitch, UnsavedChangesBar } from './settings-controls'
 
 export function ServerOverviewTab({ server }: { server: Server }) {
@@ -18,6 +20,7 @@ export function ServerOverviewTab({ server }: { server: Server }) {
   const [color, setColor] = useState(server.color)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [imageError, setImageError] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
   const [confirmName, setConfirmName] = useState('')
   const [deleting, setDeleting] = useState(false)
@@ -54,21 +57,57 @@ export function ServerOverviewTab({ server }: { server: Server }) {
     }
   }
 
+  const uploadIcon = async (file: File) => {
+    setImageError(null)
+    try {
+      const url = await prepareImageDataUrl(file, 'serverIcon')
+      await updateServer(server.id, { iconUrl: url })
+    } catch (err) {
+      throw new Error(authErrorMessage(err))
+    }
+  }
+
+  const uploadBanner = async (file: File) => {
+    setImageError(null)
+    try {
+      const url = await prepareImageDataUrl(file, 'serverBanner')
+      await updateServer(server.id, { bannerUrl: url })
+    } catch (err) {
+      throw new Error(authErrorMessage(err))
+    }
+  }
+
   return (
     <div>
       <SectionTitle
         title="Sunucu Genel Bakışı"
-        description={canManageServer ? 'Sunucu adını, simge rengini ve davet kodunu yönet.' : 'Sunucu bilgilerini ve davet kodunu görüntüle.'}
+        description={canManageServer ? 'Sunucu adını, simgesini, banner görselini ve davet kodunu yönet.' : 'Sunucu bilgilerini ve davet kodunu görüntüle.'}
       />
 
-      <SettingsCard>
+      <SettingsCard className="overflow-hidden p-0">
+        <div className="relative h-28" style={!server.bannerUrl ? { backgroundColor: color } : undefined}>
+          {server.bannerUrl && <img src={server.bannerUrl} alt="" className="absolute inset-0 size-full rounded-t-xl object-cover" />}
+          {canManageServer && <ImageUploadOverlay label="Sunucu banner görselini değiştir" rounded="xl" onPick={uploadBanner} />}
+        </div>
+      </SettingsCard>
+      {imageError && (
+        <p role="alert" className="mt-2 text-xs text-dnd">
+          {imageError}
+        </p>
+      )}
+
+      <SettingsCard className="mt-5">
         <div className="flex flex-col gap-6 sm:flex-row sm:items-center">
           <div className="flex flex-col items-center gap-2">
-            <div
-              className="flex size-20 items-center justify-center rounded-2xl text-2xl font-bold text-white shadow-lg transition-colors"
-              style={{ backgroundColor: color }}
-            >
-              {initials(name || server.name)}
+            <div className="relative size-20 overflow-hidden rounded-2xl shadow-lg" style={!server.iconUrl ? { backgroundColor: color } : undefined}>
+              {server.iconUrl ? (
+                <img src={server.iconUrl} alt="" className="size-full object-cover" />
+              ) : (
+                <span className="flex size-full items-center justify-center text-2xl font-bold text-white">
+                  {initials(name || server.name)}
+                </span>
+              )}
+              {canManageServer && <ImageUploadOverlay label="Sunucu simgesini değiştir" rounded="xl" onPick={uploadIcon} />}
             </div>
             <span className="text-xs text-muted-foreground">Sunucu Simgesi</span>
           </div>
@@ -90,7 +129,9 @@ export function ServerOverviewTab({ server }: { server: Server }) {
 
             {canManageServer && (
               <div>
-                <p className="mb-2 text-xs font-bold uppercase tracking-wider text-muted-foreground">Simge Rengi</p>
+                <p className="mb-2 text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                  Simge Rengi <span className="font-normal normal-case text-muted-foreground/80">(görsel yüklemediğinde kullanılır)</span>
+                </p>
                 <ColorSwatches colors={AVATAR_COLORS} value={color} onChange={setColor} />
               </div>
             )}
@@ -253,7 +294,7 @@ export function ServerRolesTab({ server }: { server: Server }) {
         title="Roller ve Yetkilendirme"
         description={
           canManageRoles
-            ? 'Discord tarzı özel roller oluştur, renk ve yetki anahtarlarını belirle.'
+            ? 'Discord tarzı özel roller oluştur, renk ve yetki anahtarlarını belirle. Her üye aynı anda yalnızca tek bir role sahip olabilir.'
             : 'Bu sunucudaki rolleri ve yetkileri görüntülüyorsun.'
         }
       />
@@ -544,7 +585,7 @@ export function ServerChannelsTab({ server }: { server: Server }) {
 }
 
 export function ServerMembersTab({ server }: { server: Server }) {
-  const { me, saveServerRoles, kickMember } = useChat()
+  const { me, assignMemberRole, kickMember } = useChat()
   const users = useUsers(server.members)
   const members = server.members.map((id) => users[id]).filter(Boolean)
   const allRoles = sortRoles(server.roles ?? [])
@@ -554,14 +595,13 @@ export function ServerMembersTab({ server }: { server: Server }) {
   const [busyUid, setBusyUid] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
-  const toggleMemberRole = async (uid: string, roleId: string) => {
+  // Tekil rol mantığı: bir role tıklamak o rolü atar ve varsa önceki rolün yerine geçer;
+  // zaten atanmış role tekrar tıklamak rolü kaldırır. Bir üye aynı anda yalnızca tek role sahip olabilir.
+  const pickMemberRole = async (uid: string, roleId: string) => {
     setBusyUid(uid)
     setError(null)
     try {
-      const currentMap = server.memberRoles ?? {}
-      const current = currentMap[uid] ?? []
-      const next = current.includes(roleId) ? current.filter((id) => id !== roleId) : [...current, roleId]
-      await saveServerRoles(server.id, allRoles, { ...currentMap, [uid]: next })
+      await assignMemberRole(server.id, uid, roleId)
     } catch (err) {
       setError(authErrorMessage(err))
     } finally {
@@ -585,7 +625,7 @@ export function ServerMembersTab({ server }: { server: Server }) {
     <div>
       <SectionTitle
         title={`Üyeler — ${server.members.length}`}
-        description="Sunucudaki üyeleri, sahip oldukları rolleri ve yetki işlemlerini yönet."
+        description="Sunucudaki üyeleri, sahip oldukları rolü ve yetki işlemlerini yönet. Kimse kendi rolünü değiştiremez."
       />
       {error && (
         <p role="alert" className="mb-3 rounded-lg bg-dnd/15 px-3 py-2 text-xs text-dnd">
@@ -596,6 +636,7 @@ export function ServerMembersTab({ server }: { server: Server }) {
         <ul className="divide-y divide-border">
           {members.map((u) => {
             const isOwner = u.id === server.ownerId
+            const isSelf = u.id === me.id
             const assigned = getMemberRoles(server, u.id)
             const topRole = getTopRole(server, u.id)
             const isEditing = editingUid === u.id
@@ -624,7 +665,8 @@ export function ServerMembersTab({ server }: { server: Server }) {
                       </span>
                     ))}
 
-                    {canManageRoles && allRoles.length > 0 && (
+                    {/* Kendi satırında rol atama düğmesi hiç gösterilmez: kimse kendi rolünü değiştiremez. */}
+                    {canManageRoles && allRoles.length > 0 && !isSelf && (
                       <button
                         type="button"
                         onClick={() => setEditingUid(isEditing ? null : u.id)}
@@ -636,7 +678,7 @@ export function ServerMembersTab({ server }: { server: Server }) {
                       </button>
                     )}
 
-                    {canKick && !isOwner && u.id !== me.id && (
+                    {canKick && !isOwner && !isSelf && (
                       <button
                         type="button"
                         onClick={() => handleKick(u.id)}
@@ -651,17 +693,18 @@ export function ServerMembersTab({ server }: { server: Server }) {
                   </div>
                 </div>
 
-                {isEditing && canManageRoles && (
-                  <div className="mt-3 flex flex-wrap gap-1.5 rounded-lg border border-border bg-panel p-2.5">
+                {isEditing && canManageRoles && !isSelf && (
+                  <div className="mt-3 flex flex-wrap gap-1.5 rounded-lg border border-border bg-panel p-2.5" role="radiogroup" aria-label={`${u.name} için rol seç`}>
                     {allRoles.map((role) => {
                       const hasIt = assigned.some((r) => r.id === role.id)
                       return (
                         <button
                           key={role.id}
                           type="button"
+                          role="radio"
+                          aria-checked={hasIt}
                           disabled={busyUid === u.id}
-                          onClick={() => toggleMemberRole(u.id, role.id)}
-                          aria-pressed={hasIt}
+                          onClick={() => pickMemberRole(u.id, role.id)}
                           className={cn(
                             'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors',
                             hasIt ? 'border-primary bg-primary/15 text-foreground' : 'border-border bg-card text-muted-foreground hover:text-foreground',

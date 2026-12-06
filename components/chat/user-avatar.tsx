@@ -30,13 +30,17 @@ export function UserAvatar({
 
   return (
     <span className="relative inline-flex shrink-0">
-      <span
-        className={cn('flex items-center justify-center rounded-full font-semibold text-white', dims, !user && 'bg-muted')}
-        style={user ? { backgroundColor: user.color } : undefined}
-        aria-hidden="true"
-      >
-        {user ? user.name.charAt(0).toLocaleUpperCase('tr-TR') : ''}
-      </span>
+      {user?.avatarUrl ? (
+        <img src={user.avatarUrl} alt="" className={cn('rounded-full object-cover', dims)} />
+      ) : (
+        <span
+          className={cn('flex items-center justify-center rounded-full font-semibold text-white', dims, !user && 'bg-muted')}
+          style={user ? { backgroundColor: user.color } : undefined}
+          aria-hidden="true"
+        >
+          {user ? user.name.charAt(0).toLocaleUpperCase('tr-TR') : ''}
+        </span>
+      )}
       {showStatus && (
         <span
           className={cn('absolute -bottom-0.5 -right-0.5 rounded-full', dot, ringClass, statusColor[status])}
