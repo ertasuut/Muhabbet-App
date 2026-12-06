@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { ArrowRight } from 'lucide-react'
+import { ArrowRight, Check } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { firebaseConfigured } from '@/lib/firebase'
 import { authErrorMessage, useAuth } from './auth-provider'
@@ -32,17 +32,42 @@ function Field({
 }
 
 export function LoginForm() {
-  const { user, profile, signIn, signUp } = useAuth()
+  const { user, profile, signIn, signUp, resetPassword } = useAuth()
   const router = useRouter()
   const [mode, setMode] = useState<'signin' | 'signup'>('signin')
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [resetState, setResetState] = useState<'idle' | 'sending' | 'sent'>('idle')
+  const [resetError, setResetError] = useState<string | null>(null)
 
   useEffect(() => {
     if (user && profile) router.replace('/channels')
   }, [user, profile, router])
 
+  useEffect(() => {
+    setResetState('idle')
+    setResetError(null)
+  }, [mode])
+
   if (!firebaseConfigured) return <SetupNotice />
+
+  const handleReset = async () => {
+    // Form kontrolsüz (uncontrolled) olduğu için e-posta değerini doğrudan alandan okuyoruz.
+    const email = (document.getElementById('email') as HTMLInputElement | null)?.value.trim() ?? ''
+    if (!email) {
+      setResetError('Önce yukarıya e-posta adresini yaz.')
+      return
+    }
+    setResetState('sending')
+    setResetError(null)
+    try {
+      await resetPassword(email)
+      setResetState('sent')
+    } catch (err) {
+      setResetError(authErrorMessage(err))
+      setResetState('idle')
+    }
+  }
 
   return (
     <div className="relative flex min-h-dvh flex-col overflow-hidden bg-background text-foreground lg:flex-row">
@@ -138,6 +163,31 @@ export function LoginForm() {
               placeholder="En az 6 karakter"
               autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
             />
+
+            {mode === 'signin' && (
+              <div className="-mt-1 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                <button
+                  type="button"
+                  onClick={handleReset}
+                  disabled={resetState === 'sending'}
+                  className="text-xs font-semibold text-primary hover:underline disabled:opacity-60"
+                >
+                  {resetState === 'sending' ? 'Gönderiliyor...' : 'Şifremi unuttum'}
+                </button>
+                {resetState === 'sent' && (
+                  <span className="inline-flex items-center gap-1 text-xs font-medium text-online">
+                    <Check className="size-3.5" aria-hidden="true" />
+                    Sıfırlama bağlantısı e-postana gönderildi
+                  </span>
+                )}
+              </div>
+            )}
+            {resetError && (
+              <p role="alert" className="-mt-2 text-xs text-dnd">
+                {resetError}
+              </p>
+            )}
+
             {error && (
               <p role="alert" className="text-sm text-dnd">
                 {error}

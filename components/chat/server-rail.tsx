@@ -14,12 +14,15 @@ function RailButton({
   onClick,
   children,
   color,
+  iconUrl,
 }: {
   active?: boolean
   label: string
   onClick?: () => void
   children: React.ReactNode
   color?: string
+  /** Varsa sunucu simgesi görseli; arka plan rengi ve baş harfin yerine tam kaplayacak şekilde gösterilir. */
+  iconUrl?: string
 }) {
   return (
     <div className="group relative flex w-full justify-center">
@@ -37,14 +40,14 @@ function RailButton({
         aria-current={active ? 'page' : undefined}
         title={label}
         className={cn(
-          'flex size-12 items-center justify-center text-sm font-bold transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary',
+          'flex size-12 items-center justify-center overflow-hidden text-sm font-bold transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary',
           active ? 'rounded-2xl text-white' : 'rounded-3xl bg-secondary text-foreground hover:rounded-2xl hover:text-white',
         )}
-        style={active && color ? { backgroundColor: color } : undefined}
-        onMouseEnter={(e) => color && !active && (e.currentTarget.style.backgroundColor = color)}
-        onMouseLeave={(e) => color && !active && (e.currentTarget.style.backgroundColor = '')}
+        style={!iconUrl && active && color ? { backgroundColor: color } : undefined}
+        onMouseEnter={(e) => !iconUrl && color && !active && (e.currentTarget.style.backgroundColor = color)}
+        onMouseLeave={(e) => !iconUrl && color && !active && (e.currentTarget.style.backgroundColor = '')}
       >
-        {children}
+        {iconUrl ? <img src={iconUrl} alt="" className="size-full rounded-[inherit] object-cover" /> : children}
       </button>
     </div>
   )
@@ -68,6 +71,7 @@ export function ServerRail() {
           active={view.kind === 'channel' && view.serverId === server.id}
           onClick={() => openServer(server.id)}
           color={server.color}
+          iconUrl={server.iconUrl}
         >
           {server.short}
         </RailButton>

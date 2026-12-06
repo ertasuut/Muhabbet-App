@@ -5,6 +5,7 @@ import {
   createUserWithEmailAndPassword,
   deleteUser,
   onAuthStateChanged,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signOut as fbSignOut,
   updateProfile as fbUpdateProfile,
@@ -24,6 +25,7 @@ type AuthContextValue = {
   signIn: (email: string, password: string) => Promise<void>
   signUp: (input: SignUpInput) => Promise<void>
   signOut: () => Promise<void>
+  resetPassword: (email: string) => Promise<void>
   setStatus: (status: Status) => Promise<void>
   updateProfile: (updates: { name?: string; handle?: string; color?: string; activity?: string }) => Promise<void>
   setAvatarImage: (file: File) => Promise<void>
@@ -163,6 +165,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await fbSignOut(auth)
   }, [])
 
+  // Kayıtlı e-posta adresine Firebase'in kendi sıfırlama bağlantısını gönderir; hesap olup olmadığını
+  // sızdırmamak ve hesap keşfini zorlaştırmak için kullanıcı-olmayan e-postada da Firebase sessizce başarı döner.
+  const resetPassword = useCallback(async (email: string) => {
+    const clean = email.trim()
+    if (!clean) throw new Error('Önce e-posta adresini yaz.')
+    await sendPasswordResetEmail(getFirebaseAuth(), clean)
+  }, [])
+
   const setStatus = useCallback(
     async (status: Status) => {
       if (!user) return
@@ -235,8 +245,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   )
 
   const value = useMemo(
-    () => ({ user, profile, loading, signIn, signUp, signOut, setStatus, updateProfile, setAvatarImage, setBannerImage }),
-    [user, profile, loading, signIn, signUp, signOut, setStatus, updateProfile, setAvatarImage, setBannerImage],
+    () => ({
+      user,
+      profile,
+      loading,
+      signIn,
+      signUp,
+      signOut,
+      resetPassword,
+      setStatus,
+      updateProfile,
+      setAvatarImage,
+      setBannerImage,
+    }),
+    [user, profile, loading, signIn, signUp, signOut, resetPassword, setStatus, updateProfile, setAvatarImage, setBannerImage],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
