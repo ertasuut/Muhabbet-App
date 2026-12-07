@@ -14,6 +14,18 @@ const dateFmt = new Intl.DateTimeFormat('tr-TR', { day: 'numeric', month: 'long'
 
 const GROUP_WINDOW = 5 * 60_000
 
+function RoleBadge({ role }: { role: Role }) {
+  return (
+    <span
+      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none"
+      style={{ backgroundColor: `${role.color}22`, color: role.color }}
+    >
+      {role.iconUrl && <img src={role.iconUrl} alt="" className="size-3 rounded-sm object-cover" />}
+      {role.name}
+    </span>
+  )
+}
+
 function MessageRow({
   message,
   author,
@@ -32,6 +44,12 @@ function MessageRow({
   onDelete: () => void
 }) {
   const displayColor = topRole?.color ?? author?.color
+
+  // Silme her zaman bir onay adımından geçer: yanlışlıkla tıklamayla mesaj kalıcı olarak kaybolmaz.
+  const confirmAndDelete = () => {
+    if (window.confirm('Bu mesajı silmek istediğine emin misin? Bu işlem geri alınamaz.')) onDelete()
+  }
+
   if (compact) {
     return (
       <li className="group relative flex items-baseline gap-2 px-4 py-0.5 hover:bg-foreground/[0.03]">
@@ -50,7 +68,7 @@ function MessageRow({
         {canDelete && (
           <button
             type="button"
-            onClick={onDelete}
+            onClick={confirmAndDelete}
             aria-label="Mesajı sil"
             className="absolute -top-2 right-4 rounded-md border border-border bg-panel p-1 text-muted-foreground opacity-0 transition-opacity hover:text-dnd focus-visible:opacity-100 group-hover:opacity-100"
           >
@@ -81,14 +99,7 @@ function MessageRow({
             <span className="font-semibold" style={{ color: displayColor }}>
               {author?.name ?? '...'}
             </span>
-            {topRole && (
-              <span
-                className="rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none"
-                style={{ backgroundColor: `${topRole.color}22`, color: topRole.color }}
-              >
-                {topRole.name}
-              </span>
-            )}
+            {topRole && <RoleBadge role={topRole} />}
             <time dateTime={new Date(message.ts).toISOString()} className="text-xs text-muted-foreground">
               {dateFmt.format(message.ts)} {timeFmt.format(message.ts)}
             </time>
@@ -99,7 +110,7 @@ function MessageRow({
       {canDelete && (
         <button
           type="button"
-          onClick={onDelete}
+          onClick={confirmAndDelete}
           aria-label="Mesajı sil"
           className="absolute -top-3 right-4 rounded-md border border-border bg-panel p-1.5 text-muted-foreground opacity-0 transition-opacity hover:text-dnd focus-visible:opacity-100 group-hover:opacity-100"
         >

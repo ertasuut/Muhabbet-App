@@ -37,6 +37,8 @@ export type Role = {
   id: string
   name: string
   color: string
+  /** Küçültülmüş data URL (bkz. lib/image-data.ts). Yalnızca sunucu kurucusu/yöneticiler değiştirebilir. */
+  iconUrl?: string
   permissions: Permission[]
   hoist?: boolean
   position: number
@@ -67,6 +69,9 @@ export type DirectMessage = {
   id: string
   members: string[]
   updatedAt: number
+  /** Bildirim panelindeki DM önizlemesi için son mesajın kısa özeti (bkz. store.tsx sendMessage). */
+  lastMessageText?: string
+  lastMessageAuthorId?: string
 }
 
 export const statusLabel: Record<Status, string> = {

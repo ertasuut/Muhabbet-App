@@ -31,12 +31,13 @@ function Group({ title, members, server }: { title: string; members: UserProfile
                   </span>
                   {topRole && (
                     <span
-                      className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none"
+                      className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none"
                       style={{
                         backgroundColor: `${topRole.color}22`,
                         color: topRole.color,
                       }}
                     >
+                      {topRole.iconUrl && <img src={topRole.iconUrl} alt="" className="size-3 rounded-sm object-cover" />}
                       {topRole.name}
                     </span>
                   )}

@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
-import { Eye, RefreshCw, Trash2, X } from 'lucide-react'
+import { Eye, Megaphone, RefreshCw, Trash2, X } from 'lucide-react'
 import {
   addDoc,
   collection,
@@ -87,6 +87,9 @@ export function HeadminPanel({ open, onClose }: { open: boolean; onClose: () => 
   const [users, setUsers] = useState<UserRow[]>([])
   const [servers, setServers] = useState<ServerRow[]>([])
   const [logs, setLogs] = useState<LogRow[]>([])
+  const [announceText, setAnnounceText] = useState('')
+  const [announcing, setAnnouncing] = useState(false)
+  const [announceDone, setAnnounceDone] = useState(false)
 
   const myId = profile?.id ?? ''
 
@@ -151,6 +154,7 @@ export function HeadminPanel({ open, onClose }: { open: boolean; onClose: () => 
     if (!d) return
     if (open && !d.open) {
       d.showModal()
+      setAnnounceDone(false)
       void load()
     }
     if (!open && d.open) d.close()
@@ -212,6 +216,25 @@ export function HeadminPanel({ open, onClose }: { open: boolean; onClose: () => 
     }
   }
 
+  const sendAnnouncement = async () => {
+    const text = announceText.trim().slice(0, 500)
+    if (!text) return
+    setAnnouncing(true)
+    setError(null)
+    setAnnounceDone(false)
+    try {
+      await addDoc(collection(getDb(), 'announcements'), { text, by: myId, createdAt: serverTimestamp() })
+      await writeLog('Duyuru gönderildi', text.slice(0, 60))
+      setAnnounceText('')
+      setAnnounceDone(true)
+      setTimeout(() => setAnnounceDone(false), 2500)
+    } catch (err) {
+      setError(authErrorMessage(err))
+    } finally {
+      setAnnouncing(false)
+    }
+  }
+
   const inspectServer = (serverId: string) => {
     onClose()
     openServer(serverId)
@@ -260,6 +283,33 @@ export function HeadminPanel({ open, onClose }: { open: boolean; onClose: () => 
             <p className="text-sm">
               Kullanıcı: <strong>{stats.users}</strong> · Sunucu: <strong>{stats.servers}</strong>
             </p>
+          </Section>
+
+          <Section title="Duyuru Gönder">
+            <p className="text-xs text-muted-foreground">
+              Tüm kullanıcıların bildirim panelinde görünür. Headmin paneli dışında başka bir yere eklenmez.
+            </p>
+            <textarea
+              value={announceText}
+              onChange={(e) => setAnnounceText(e.target.value)}
+              maxLength={500}
+              rows={2}
+              placeholder="ör. Bu akşam 21:00'de sunucu bakımı yapılacak."
+              aria-label="Duyuru metni"
+              className="w-full resize-none rounded-lg border border-border bg-input px-3 py-2 text-sm outline-none focus:border-primary"
+            />
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void sendAnnouncement()}
+                disabled={announcing || !announceText.trim()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-2 text-sm font-semibold text-primary-foreground disabled:opacity-40"
+              >
+                <Megaphone className="size-4" aria-hidden="true" />
+                {announcing ? 'Gönderiliyor...' : 'Duyuruyu Gönder'}
+              </button>
+              {announceDone && <span className="text-xs font-semibold text-online">Gönderildi</span>}
+            </div>
           </Section>
 
           <Section title="Kullanıcılar">

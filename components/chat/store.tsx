@@ -51,7 +51,6 @@ type VoiceState = {
   muted: boolean
   deafened: boolean
   camera: boolean
-  stealth?: boolean
 } | null
 
 export type SettingsTarget = 'user' | { kind: 'server'; serverId: string } | null
@@ -104,22 +103,6 @@ export function dmPartner(dm: DirectMessage, myId: string) {
   return dm.members.find((m) => m !== myId) ?? myId
 }
 
-function mapServerDoc(id: string, data: Record<string, unknown>): Server {
-  return {
-    id,
-    name: String(data.name ?? id),
-    short: String(data.short ?? ''),
-    color: String(data.color ?? '#5865f2'),
-    iconUrl: (data.iconUrl as string) || undefined,
-    bannerUrl: (data.bannerUrl as string) || undefined,
-    ownerId: String(data.ownerId ?? ''),
-    members: Array.isArray(data.members) ? (data.members as string[]) : [],
-    roles: Array.isArray(data.roles) ? (data.roles as Role[]) : [],
-    memberRoles: (data.memberRoles as Record<string, string[]>) ?? {},
-    createdAt: toMillis(data.createdAt),
-  }
-}
-
 export function ChatProvider({ children }: { children: ReactNode }) {
   const { profile } = useAuth()
   const { prefs } = useUserSettings()
@@ -129,8 +112,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const uid = me.id
 
   const [view, setView] = useState<View>({ kind: 'home' })
-  const [memberServers, setMemberServers] = useState<Server[]>([])
-  const [ghostServer, setGhostServer] = useState<Server | null>(null)
+  const [servers, setServers] = useState<Server[]>([])
   const [serversLoaded, setServersLoaded] = useState(false)
   const [channelState, setChannelState] = useState<{ serverId: string | null; list: Channel[] }>({ serverId: null, list: [] })
   const [dms, setDms] = useState<DirectMessage[]>([])
@@ -143,54 +125,57 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const userSubs = useRef(new Map<string, () => void>())
   const voiceRef = useRef<VoiceState>(null)
   voiceRef.current = voice
+  const serversRef = useRef<Server[]>([])
+  serversRef.current = servers
 
   useEffect(() => {
     const q = query(collection(getDb(), 'servers'), where('members', 'array-contains', uid))
     return onSnapshot(q, (snap) => {
-      setMemberServers(
+      setServers(
         snap.docs
-          .map((d) => mapServerDoc(d.id, d.data()))
+          .map((d) => {
+            const data = d.data()
+            return {
+              id: d.id,
+              name: data.name,
+              short: data.short,
+              color: data.color,
+              iconUrl: data.iconUrl || undefined,
+              bannerUrl: data.bannerUrl || undefined,
+              ownerId: data.ownerId,
+              members: data.members ?? [],
+              roles: Array.isArray(data.roles) ? (data.roles as Role[]) : [],
+              memberRoles: (data.memberRoles as Record<string, string[]>) ?? {},
+              createdAt: toMillis(data.createdAt),
+            } satisfies Server
+          })
           .sort((a, b) => a.createdAt - b.createdAt),
       )
       setServersLoaded(true)
     })
   }, [uid])
 
-  const activeServerId = view.kind === 'channel' ? view.serverId : null
-
-  useEffect(() => {
-    if (!me.isHeadAdmin || !activeServerId || memberServers.some((s) => s.id === activeServerId)) {
-      setGhostServer(null)
-      return
-    }
-    return onSnapshot(
-      doc(getDb(), 'servers', activeServerId),
-      (snap) => {
-        if (snap.exists()) setGhostServer(mapServerDoc(snap.id, snap.data()))
-        else setGhostServer(null)
-      },
-      () => setGhostServer(null),
-    )
-  }, [me.isHeadAdmin, activeServerId, memberServers])
-
-  const servers = useMemo(() => {
-    if (!ghostServer || memberServers.some((s) => s.id === ghostServer.id)) return memberServers
-    return [...memberServers, ghostServer]
-  }, [memberServers, ghostServer])
-
-  const serversRef = useRef<Server[]>([])
-  serversRef.current = servers
-
   useEffect(() => {
     const q = query(collection(getDb(), 'dms'), where('members', 'array-contains', uid))
     return onSnapshot(q, (snap) => {
       setDms(
         snap.docs
-          .map((d) => ({ id: d.id, members: d.data().members ?? [], updatedAt: toMillis(d.data().updatedAt) }))
+          .map((d) => {
+            const data = d.data()
+            return {
+              id: d.id,
+              members: data.members ?? [],
+              updatedAt: toMillis(data.updatedAt),
+              lastMessageText: data.lastMessageText || undefined,
+              lastMessageAuthorId: data.lastMessageAuthorId || undefined,
+            } satisfies DirectMessage
+          })
           .sort((a, b) => b.updatedAt - a.updatedAt),
       )
     })
   }, [uid])
+
+  const activeServerId = view.kind === 'channel' ? view.serverId : null
 
   useEffect(() => {
     if (!activeServerId) return
@@ -268,7 +253,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
   const openServer = useCallback((serverId: string) => {
     setView({ kind: 'channel', serverId, channelId: lastChannel.current[serverId] ?? null })
-    setMobileNavOpen(false)
   }, [])
 
   const sendMessage = useCallback(
@@ -278,7 +262,12 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       const db = getDb()
       await addDoc(collection(db, messagesPath(conversation)), { authorId: uid, content: text, ts: serverTimestamp() })
       if (conversation.kind === 'dm') {
-        await updateDoc(doc(db, 'dms', conversation.dmId), { updatedAt: serverTimestamp() }).catch(() => {})
+        // Bildirim panelinin DM önizlemesi için son mesajın kısa özetini sohbet belgesine de yazıyoruz.
+        await updateDoc(doc(db, 'dms', conversation.dmId), {
+          updatedAt: serverTimestamp(),
+          lastMessageText: text.slice(0, 160),
+          lastMessageAuthorId: uid,
+        }).catch(() => {})
       }
     },
     [uid],
@@ -305,15 +294,15 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       const batch = writeBatch(db)
       const genel = doc(collection(db, 'servers', serverRef.id, 'channels'))
       batch.set(genel, {
-        name: 'Genel',
+        name: 'genel',
         type: 'text',
         category: 'Sohbet',
-        topic: '',
+        topic: 'Her şeyden biraz muhabbet',
         voiceMembers: [],
         createdAt: serverTimestamp(),
       })
       batch.set(doc(collection(db, 'servers', serverRef.id, 'channels')), {
-        name: 'Sesli',
+        name: 'Salon',
         type: 'voice',
         category: 'Sesli Odalar',
         voiceMembers: [],
@@ -405,6 +394,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     [],
   )
 
+  // Her üye aynı anda yalnızca tek bir role sahip olabilir: geçerli rol kimliklerine süzülen dizi
+  // burada en fazla bir öğeye indirilir, böylece tekil-rol kuralı bu fonksiyonu çağıran her yerde geçerli olur.
   const saveServerRoles = useCallback(
     async (serverId: string, roles: Role[], memberRoles: Record<string, string[]>) => {
       const server = serversRef.current.find((s) => s.id === serverId)
@@ -425,6 +416,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     [],
   )
 
+  // Bir üyeye yeni rol atandığında önceki rolü otomatik olarak düşer: üye her zaman en fazla bir role sahip olur.
+  // Kendi rolünü değiştirmeyi hem burada hem de Firestore kurallarında (noSelfEscalation) engelleriz.
   const assignMemberRole = useCallback(
     async (serverId: string, memberId: string, roleId: string) => {
       if (memberId === uid) throw new Error('Kendi rolünü değiştiremezsin.')
@@ -481,12 +474,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     const current = voiceRef.current
     if (!current) return
     setVoice(null)
-    if (!current.stealth) {
-      if (prefsRef.current.voiceSounds) playCueSound('leave')
-      await updateDoc(doc(getDb(), 'servers', current.serverId, 'channels', current.channelId), {
-        voiceMembers: arrayRemove(uid),
-      }).catch(() => {})
-    }
+    if (prefsRef.current.voiceSounds) playCueSound('leave')
+    await updateDoc(doc(getDb(), 'servers', current.serverId, 'channels', current.channelId), {
+      voiceMembers: arrayRemove(uid),
+    }).catch(() => {})
   }, [uid])
 
   const joinVoice = useCallback(
@@ -494,23 +485,19 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       const current = voiceRef.current
       if (current?.serverId === server.id && current.channelId === channel.id) return
       if (current) await leaveVoice()
-      const stealth = Boolean(me.isHeadAdmin && !server.members.includes(uid))
       setVoice({
         serverId: server.id,
         channelId: channel.id,
         serverName: server.name,
         channelName: channel.name,
-        muted: stealth,
+        muted: false,
         deafened: false,
         camera: false,
-        stealth,
       })
-      if (!stealth) {
-        if (prefsRef.current.voiceSounds) playCueSound('join')
-        await updateDoc(doc(getDb(), 'servers', server.id, 'channels', channel.id), { voiceMembers: arrayUnion(uid) })
-      }
+      if (prefsRef.current.voiceSounds) playCueSound('join')
+      await updateDoc(doc(getDb(), 'servers', server.id, 'channels', channel.id), { voiceMembers: arrayUnion(uid) })
     },
-    [uid, me.isHeadAdmin, leaveVoice],
+    [uid, leaveVoice],
   )
 
   useEffect(() => {

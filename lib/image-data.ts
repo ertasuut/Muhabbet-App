@@ -1,18 +1,19 @@
 'use client'
 
-// Profil fotoğrafı, profil banner'ı, sunucu simgesi ve sunucu banner'ı için ortak görsel hazırlama yardımcıları.
-// Görseller Cloud Storage'a değil, küçültülüp Firestore belgesine gömülen bir data URL (base64) olarak saklanır.
-// Bunun nedeni: Şubat 2026'dan itibaren Cloud Storage for Firebase, ücretsiz kullanımda bile Blaze (ödemeli)
-// plana geçmeyi zorunlu kılıyor. Bu yöntem projeyi Spark (ücretsiz) planda tutar; bedeli küçük/orta
-// çözünürlüklü görsellerle sınırlı kalmaktır.
+// Profil fotoğrafı, profil banner'ı, sunucu simgesi, sunucu banner'ı ve rol rozeti için ortak görsel
+// hazırlama yardımcıları. Görseller Cloud Storage'a değil, küçültülüp Firestore belgesine gömülen bir
+// data URL (base64) olarak saklanır. Bunun nedeni: Şubat 2026'dan itibaren Cloud Storage for Firebase,
+// ücretsiz kullanımda bile Blaze (ödemeli) plana geçmeyi zorunlu kılıyor. Bu yöntem projeyi Spark
+// (ücretsiz) planda tutar; bedeli küçük/orta çözünürlüklü görsellerle sınırlı kalmaktır.
 
-export type ImageSlot = 'avatar' | 'userBanner' | 'serverIcon' | 'serverBanner'
+export type ImageSlot = 'avatar' | 'userBanner' | 'serverIcon' | 'serverBanner' | 'roleIcon'
 
 const SPECS: Record<ImageSlot, { w: number; h: number; q: number }> = {
   avatar: { w: 192, h: 192, q: 0.85 },
   userBanner: { w: 960, h: 240, q: 0.72 },
   serverIcon: { w: 192, h: 192, q: 0.85 },
   serverBanner: { w: 960, h: 240, q: 0.72 },
+  roleIcon: { w: 64, h: 64, q: 0.85 },
 }
 
 const MAX_SOURCE_BYTES = 10 * 1024 * 1024

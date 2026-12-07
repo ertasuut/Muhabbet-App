@@ -1,8 +1,8 @@
 'use client'
 
-import { useEffect, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { useRouter } from 'next/navigation'
-import { AtSign, Hash, Loader2, Menu, Users, Volume2, X } from 'lucide-react'
+import { AtSign, Hash, Loader2, Menu, ShieldCheck, Users, Volume2, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { firebaseConfigured } from '@/lib/firebase'
 import { useAuth } from '@/components/auth/auth-provider'
@@ -18,6 +18,9 @@ import { DmCallStateProvider } from './dm-call-state'
 import { DmCallButton, DmCallSection } from './call-panel'
 import { FriendsHome } from './friends-home'
 import { SettingsModal } from './settings-modal'
+import { NotificationsProvider } from './notifications'
+import { HeadminPanel } from './headmin-panel'
+import { markDmReadOnStorage } from './notifications'
 
 function MainHeader({
   icon: Icon,
@@ -33,6 +36,10 @@ function MainHeader({
   actions?: ReactNode
 }) {
   const { setMobileNavOpen, showMembers, toggleMembers } = useChat()
+  const { profile } = useAuth()
+  const [headminOpen, setHeadminOpen] = useState(false)
+  const isHeadAdmin = !!profile?.isHeadAdmin
+
   return (
     <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-3 shadow-sm">
       <button
@@ -52,20 +59,36 @@ function MainHeader({
         </>
       )}
       {actions}
-      {canToggleMembers && (
-        <button
-          type="button"
-          onClick={toggleMembers}
-          aria-pressed={showMembers}
-          aria-label="Üye listesini göster/gizle"
-          className={cn(
-            'ml-auto hidden rounded-md p-1 lg:block',
-            showMembers ? 'text-foreground' : 'text-muted-foreground hover:text-foreground',
+
+      {/* Headmin paneli ve üye listesi göster/gizle düğmesi bir arada, sağda grup halinde durur;
+          üye listesi yalnızca metin kanallarında göründüğü için bu iki düğme görünüme göre birlikte kayar. */}
+      {(isHeadAdmin || canToggleMembers) && (
+        <span className="ml-auto hidden items-center gap-1 lg:flex">
+          {isHeadAdmin && (
+            <button
+              type="button"
+              onClick={() => setHeadminOpen(true)}
+              aria-label="Headmin paneli"
+              title="Headmin paneli"
+              className="rounded-md p-1 text-dnd hover:text-dnd/80"
+            >
+              <ShieldCheck className="size-5" aria-hidden="true" />
+            </button>
           )}
-        >
-          <Users className="size-5" aria-hidden="true" />
-        </button>
+          {canToggleMembers && (
+            <button
+              type="button"
+              onClick={toggleMembers}
+              aria-pressed={showMembers}
+              aria-label="Üye listesini göster/gizle"
+              className={cn('rounded-md p-1', showMembers ? 'text-foreground' : 'text-muted-foreground hover:text-foreground')}
+            >
+              <Users className="size-5" aria-hidden="true" />
+            </button>
+          )}
+        </span>
       )}
+      {isHeadAdmin && <HeadminPanel open={headminOpen} onClose={() => setHeadminOpen(false)} />}
     </header>
   )
 }
@@ -88,6 +111,12 @@ function DmContent({ dmId }: { dmId: string }) {
   const partnerId = dm ? dmPartner(dm, me.id) : dmId.split('_').find((id) => id !== me.id) ?? ''
   const users = useUsers([partnerId])
   const user = users[partnerId]
+
+  // Bu DM aktif olarak açıldığında bildirim panelindeki "okunmadı" işaretini temizle.
+  useEffect(() => {
+    markDmReadOnStorage(dmId)
+  }, [dmId])
+
   if (!user) return <Placeholder text="Sohbet yükleniyor" />
   return (
     <main className="flex min-w-0 flex-1 flex-col bg-background">
@@ -212,11 +241,13 @@ export function AppShell() {
 
   return (
     <ChatProvider key={profile.id}>
-      <DmCallStateProvider>
-        <VoiceMediaProvider>
-          <Shell />
-        </VoiceMediaProvider>
-      </DmCallStateProvider>
+      <NotificationsProvider>
+        <DmCallStateProvider>
+          <VoiceMediaProvider>
+            <Shell />
+          </VoiceMediaProvider>
+        </DmCallStateProvider>
+      </NotificationsProvider>
     </ChatProvider>
   )
 }

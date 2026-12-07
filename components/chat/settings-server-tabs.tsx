@@ -208,6 +208,9 @@ export function ServerOverviewTab({ server }: { server: Server }) {
 export function ServerRolesTab({ server }: { server: Server }) {
   const { me, saveServerRoles } = useChat()
   const canManageRoles = hasPermission(server, me.id, 'manage_roles')
+  // Rol rozeti (ikon) yükleme/değiştirme/silme yalnızca sunucu kurucusuna ve "Yönetici" (administrator)
+  // yetkisine sahip kişilere açıktır; manage_roles yetkisi tek başına bunun için yeterli değildir.
+  const canEditRoleIcon = server.ownerId === me.id || getMemberRoles(server, me.id).some((r) => r.permissions.includes('administrator'))
   const serverRoles = sortRoles(server.roles ?? [])
   const [draftRoles, setDraftRoles] = useState<Role[]>(serverRoles)
   const [selectedId, setSelectedId] = useState<string | null>(serverRoles[0]?.id ?? null)
@@ -265,6 +268,11 @@ export function ServerRolesTab({ server }: { server: Server }) {
     const next = draftRoles.filter((r) => r.id !== id)
     setDraftRoles(next)
     if (selectedId === id) setSelectedId(next[0]?.id ?? null)
+  }
+
+  const uploadRoleIcon = async (file: File) => {
+    const url = await prepareImageDataUrl(file, 'roleIcon')
+    updateSelected({ iconUrl: url })
   }
 
   const handleSave = async () => {
@@ -348,7 +356,11 @@ export function ServerRolesTab({ server }: { server: Server }) {
                         active ? 'bg-accent text-foreground' : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
                       )}
                     >
-                      <span className="size-3 shrink-0 rounded-full" style={{ backgroundColor: role.color }} aria-hidden="true" />
+                      {role.iconUrl ? (
+                        <img src={role.iconUrl} alt="" className="size-3.5 shrink-0 rounded-sm object-cover" />
+                      ) : (
+                        <span className="size-3 shrink-0 rounded-full" style={{ backgroundColor: role.color }} aria-hidden="true" />
+                      )}
                       <span className="truncate">{role.name || 'Adsız Rol'}</span>
                       <span className="ml-auto text-xs text-muted-foreground">{roleMemberCount(role.id)}</span>
                     </button>
@@ -415,13 +427,45 @@ export function ServerRolesTab({ server }: { server: Server }) {
                     />
                   </div>
 
-                  <div>
-                    <p className="mb-2 text-xs font-bold uppercase tracking-wider text-muted-foreground">Rol Rengi</p>
-                    {canManageRoles ? (
-                      <ColorSwatches colors={AVATAR_COLORS} value={selected.color} onChange={(color) => updateSelected({ color })} />
-                    ) : (
-                      <span className="inline-block size-6 rounded-full" style={{ backgroundColor: selected.color }} />
-                    )}
+                  <div className="flex flex-wrap items-start gap-6">
+                    <div>
+                      <p className="mb-2 text-xs font-bold uppercase tracking-wider text-muted-foreground">Rol Rengi</p>
+                      {canManageRoles ? (
+                        <ColorSwatches colors={AVATAR_COLORS} value={selected.color} onChange={(color) => updateSelected({ color })} />
+                      ) : (
+                        <span className="inline-block size-6 rounded-full" style={{ backgroundColor: selected.color }} />
+                      )}
+                    </div>
+
+                    <div>
+                      <p className="mb-2 text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                        Rol Rozeti <span className="font-normal normal-case text-muted-foreground/80">(yalnızca kurucu/yönetici)</span>
+                      </p>
+                      <div className="flex items-center gap-2">
+                        <div className="relative size-10 overflow-hidden rounded-lg border border-border bg-panel">
+                          {selected.iconUrl ? (
+                            <img src={selected.iconUrl} alt="" className="size-full object-cover" />
+                          ) : (
+                            <span
+                              className="flex size-full items-center justify-center"
+                              style={{ backgroundColor: `${selected.color}22` }}
+                            >
+                              <Shield className="size-4" style={{ color: selected.color }} aria-hidden="true" />
+                            </span>
+                          )}
+                          {canEditRoleIcon && <ImageUploadOverlay label="Rol rozeti yükle" rounded="xl" onPick={uploadRoleIcon} />}
+                        </div>
+                        {canEditRoleIcon && selected.iconUrl && (
+                          <button
+                            type="button"
+                            onClick={() => updateSelected({ iconUrl: '' })}
+                            className="rounded-md px-2 py-1 text-xs font-medium text-muted-foreground hover:text-dnd"
+                          >
+                            Kaldır
+                          </button>
+                        )}
+                      </div>
+                    </div>
                   </div>
 
                   <div className="border-t border-border pt-3">
@@ -609,11 +653,13 @@ export function ServerMembersTab({ server }: { server: Server }) {
     }
   }
 
-  const handleKick = async (uid: string) => {
-    setBusyUid(uid)
+  // Üyeyi sunucudan atmak kalıcı bir işlemdir; her zaman bir onay adımından geçer.
+  const handleKick = async (u: { id: string; name: string }) => {
+    if (!window.confirm(`${u.name} adlı üyeyi sunucudan atmak istediğine emin misin?`)) return
+    setBusyUid(u.id)
     setError(null)
     try {
-      await kickMember(server.id, uid)
+      await kickMember(server.id, u.id)
     } catch (err) {
       setError(authErrorMessage(err))
     } finally {
@@ -660,7 +706,11 @@ export function ServerMembersTab({ server }: { server: Server }) {
                         key={role.id}
                         className="inline-flex items-center gap-1.5 rounded-full border border-border bg-panel px-2.5 py-0.5 text-xs font-medium"
                       >
-                        <span className="size-2 rounded-full" style={{ backgroundColor: role.color }} aria-hidden="true" />
+                        {role.iconUrl ? (
+                          <img src={role.iconUrl} alt="" className="size-3 rounded-sm object-cover" />
+                        ) : (
+                          <span className="size-2 rounded-full" style={{ backgroundColor: role.color }} aria-hidden="true" />
+                        )}
                         {role.name}
                       </span>
                     ))}
@@ -681,7 +731,7 @@ export function ServerMembersTab({ server }: { server: Server }) {
                     {canKick && !isOwner && !isSelf && (
                       <button
                         type="button"
-                        onClick={() => handleKick(u.id)}
+                        onClick={() => handleKick(u)}
                         disabled={busyUid === u.id}
                         aria-label={`${u.name} üyesini at`}
                         title="Sunucudan At"
@@ -710,7 +760,11 @@ export function ServerMembersTab({ server }: { server: Server }) {
                             hasIt ? 'border-primary bg-primary/15 text-foreground' : 'border-border bg-card text-muted-foreground hover:text-foreground',
                           )}
                         >
-                          <span className="size-2 rounded-full" style={{ backgroundColor: role.color }} aria-hidden="true" />
+                          {role.iconUrl ? (
+                            <img src={role.iconUrl} alt="" className="size-3 rounded-sm object-cover" />
+                          ) : (
+                            <span className="size-2 rounded-full" style={{ backgroundColor: role.color }} aria-hidden="true" />
+                          )}
                           <span>{role.name}</span>
                           {hasIt && <Check className="size-3 text-primary" aria-hidden="true" />}
                         </button>

@@ -111,8 +111,8 @@ service cloud.firestore {
         && d.content.size() <= 2000
         && d.ts == request.time;
     }
-    // Profil fotoğrafı/banner'ı ve sunucu simgesi/banner'ı Cloud Storage yerine küçültülmüş bir
-    // data URL (base64) olarak doğrudan belgeye gömülür (bkz. lib/image-data.ts); bu yüzden string
+    // Profil fotoğrafı/banner'ı, sunucu simgesi/banner'ı ve rol rozeti Cloud Storage yerine küçültülmüş
+    // bir data URL (base64) olarak doğrudan belgeye gömülür (bkz. lib/image-data.ts); bu yüzden string
     // uzunluğuna bir üst sınır koyarız. Alan hiç yoksa varsayılan boş dizge bu kontrolleri geçer.
     function validImageField(data, key) {
       return data.get(key, '') is string && data.get(key, '').size() < 250000;
@@ -133,6 +133,20 @@ service cloud.firestore {
         && request.resource.data.target is string
         && request.resource.data.target.size() <= 120
         && request.resource.data.at == request.time;
+      allow delete: if isHead();
+      allow update: if false;
+    }
+
+    // Headmin duyuruları: herkes okur, yalnızca headmin yazar/siler. Bildirim paneli bu koleksiyonu dinler.
+    match /announcements/{announcementId} {
+      allow read: if signedIn();
+      allow create: if isHead()
+        && request.resource.data.keys().hasOnly(['text', 'by', 'createdAt'])
+        && request.resource.data.by == request.auth.uid
+        && request.resource.data.text is string
+        && request.resource.data.text.size() > 0
+        && request.resource.data.text.size() <= 500
+        && request.resource.data.createdAt == request.time;
       allow delete: if isHead();
       allow update: if false;
     }
@@ -258,9 +272,13 @@ service cloud.firestore {
         && request.auth.uid in request.resource.data.members
         && request.resource.data.members[0] < request.resource.data.members[1]
         && dmId == request.resource.data.members[0] + '_' + request.resource.data.members[1];
+      // lastMessageText/lastMessageAuthorId bildirim panelinin DM önizlemesi için tutulur (bkz. store.tsx sendMessage).
       allow update: if signedIn()
         && request.auth.uid in resource.data.members
-        && changed().hasOnly(['updatedAt']);
+        && changed().hasOnly(['updatedAt', 'lastMessageText', 'lastMessageAuthorId'])
+        && request.resource.data.get('lastMessageText', '') is string
+        && request.resource.data.get('lastMessageText', '').size() <= 160
+        && request.resource.data.get('lastMessageAuthorId', '') is string;
 
       // Birebir sesli görüşme ve ekran paylaşımı: yalnızca iki üye erişebilir.
       match /voice/{uid} {
