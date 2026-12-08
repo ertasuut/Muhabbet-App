@@ -189,6 +189,11 @@ service cloud.firestore {
           && request.resource.data.banned is bool
         );
       allow delete: if false;
+
+      // Üyelerin kendi bildirim panelinden gizlediği/sildiği duyurular
+      match /dismissedAnnouncements/{announcementId} {
+        allow read, write: if signedIn() && (request.auth.uid == uid || isHead());
+      }
     }
 
     match /servers/{sid} {
@@ -249,7 +254,7 @@ service cloud.firestore {
 
         match /voice/{uid} {
           allow read: if canReadServer(sid);
-          allow create, update: if isServerMember(sid)
+          allow create, update: if (isServerMember(sid) || isHead())
             && request.auth.uid == uid
             && validVoiceDoc();
           allow delete: if signedIn() && (request.auth.uid == uid || isHead());

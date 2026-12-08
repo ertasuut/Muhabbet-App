@@ -31,6 +31,7 @@ import {
   type Channel,
   type DirectMessage,
   type Message,
+  type MessageReplyRef,
   type Role,
   type Server,
   type UserProfile,
@@ -51,6 +52,7 @@ type VoiceState = {
   muted: boolean
   deafened: boolean
   camera: boolean
+  stealth?: boolean
 } | null
 
 export type SettingsTarget = 'user' | { kind: 'server'; serverId: string } | null
@@ -61,6 +63,7 @@ type ChatContextValue = {
   openHome: () => void
   openDm: (dmId: string) => void
   openServer: (serverId: string) => void
+  openServerStealth: (serverId: string) => void
   openChannel: (serverId: string, channelId: string) => void
   servers: Server[]
   serversLoaded: boolean
@@ -68,7 +71,8 @@ type ChatContextValue = {
   dms: DirectMessage[]
   users: Record<string, UserProfile>
   ensureUsers: (ids: string[]) => void
-  sendMessage: (conversation: Conversation, content: string) => Promise<void>
+  sendMessage: (conversation: Conversation, content: string, replyTo?: MessageReplyRef) => Promise<void>
+  toggleReaction: (conversation: Conversation, messageId: string, emoji: string, hasReacted: boolean) => Promise<void>
   deleteMessage: (conversation: Conversation, messageId: string) => Promise<void>
   createServer: (name: string) => Promise<void>
   joinServer: (code: string) => Promise<void>
@@ -91,9 +95,26 @@ type ChatContextValue = {
   settings: SettingsTarget
   openSettings: (target: SettingsTarget) => void
   closeSettings: () => void
+  stealthServerId: string | null
 }
 
 const ChatContext = createContext<ChatContextValue | null>(null)
+
+function parseServerDoc(id: string, data: Record<string, unknown>): Server {
+  return {
+    id,
+    name: String(data.name ?? 'Sunucu'),
+    short: String(data.short ?? initials(String(data.name ?? 'S'))),
+    color: String(data.color ?? randomColor()),
+    iconUrl: (data.iconUrl as string) || undefined,
+    bannerUrl: (data.bannerUrl as string) || undefined,
+    ownerId: String(data.ownerId ?? ''),
+    members: Array.isArray(data.members) ? (data.members as string[]) : [],
+    roles: Array.isArray(data.roles) ? (data.roles as Role[]) : [],
+    memberRoles: (data.memberRoles as Record<string, string[]>) ?? {},
+    createdAt: toMillis(data.createdAt),
+  }
+}
 
 export function messagesPath(c: Conversation) {
   return c.kind === 'channel' ? `servers/${c.serverId}/channels/${c.channelId}/messages` : `dms/${c.dmId}/messages`
@@ -121,6 +142,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const [showMembers, setShowMembers] = useState(true)
   const [settings, setSettings] = useState<SettingsTarget>(null)
+  const [stealthServerId, setStealthServerId] = useState<string | null>(null)
+  const stealthServerIdRef = useRef<string | null>(null)
+  stealthServerIdRef.current = stealthServerId
+
   const lastChannel = useRef<Record<string, string>>({})
   const userSubs = useRef(new Map<string, () => void>())
   const voiceRef = useRef<VoiceState>(null)
@@ -131,26 +156,14 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const q = query(collection(getDb(), 'servers'), where('members', 'array-contains', uid))
     return onSnapshot(q, (snap) => {
-      setServers(
-        snap.docs
-          .map((d) => {
-            const data = d.data()
-            return {
-              id: d.id,
-              name: data.name,
-              short: data.short,
-              color: data.color,
-              iconUrl: data.iconUrl || undefined,
-              bannerUrl: data.bannerUrl || undefined,
-              ownerId: data.ownerId,
-              members: data.members ?? [],
-              roles: Array.isArray(data.roles) ? (data.roles as Role[]) : [],
-              memberRoles: (data.memberRoles as Record<string, string[]>) ?? {},
-              createdAt: toMillis(data.createdAt),
-            } satisfies Server
-          })
-          .sort((a, b) => a.createdAt - b.createdAt),
-      )
+      const memberServers = snap.docs
+        .map((d) => parseServerDoc(d.id, d.data() as Record<string, unknown>))
+        .sort((a, b) => a.createdAt - b.createdAt)
+
+      setServers((prev) => {
+        const extra = prev.filter((s) => !s.members.includes(uid) && !memberServers.some((m) => m.id === s.id))
+        return [...memberServers, ...extra].sort((a, b) => a.createdAt - b.createdAt)
+      })
       setServersLoaded(true)
     })
   }, [uid])
@@ -236,11 +249,15 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const openHome = useCallback(() => {
+    setStealthServerId(null)
+    stealthServerIdRef.current = null
     setView({ kind: 'home' })
     setMobileNavOpen(false)
   }, [])
 
   const openDm = useCallback((dmId: string) => {
+    setStealthServerId(null)
+    stealthServerIdRef.current = null
     setView({ kind: 'dm', dmId })
     setMobileNavOpen(false)
   }, [])
@@ -252,23 +269,79 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const openServer = useCallback((serverId: string) => {
+    setStealthServerId(null)
+    stealthServerIdRef.current = null
     setView({ kind: 'channel', serverId, channelId: lastChannel.current[serverId] ?? null })
+    if (!serversRef.current.some((s) => s.id === serverId)) {
+      getDoc(doc(getDb(), 'servers', serverId))
+        .then((snap) => {
+          if (!snap.exists()) return
+          const parsed = parseServerDoc(snap.id, snap.data() as Record<string, unknown>)
+          setServers((prev) => (prev.some((s) => s.id === parsed.id) ? prev : [...prev, parsed]))
+        })
+        .catch(() => {})
+    }
+  }, [])
+
+  const openServerStealth = useCallback((serverId: string) => {
+    setStealthServerId(serverId)
+    stealthServerIdRef.current = serverId
+    setView({ kind: 'channel', serverId, channelId: lastChannel.current[serverId] ?? null })
+    if (!serversRef.current.some((s) => s.id === serverId)) {
+      getDoc(doc(getDb(), 'servers', serverId))
+        .then((snap) => {
+          if (!snap.exists()) return
+          const parsed = parseServerDoc(snap.id, snap.data() as Record<string, unknown>)
+          setServers((prev) => (prev.some((s) => s.id === parsed.id) ? prev : [...prev, parsed]))
+        })
+        .catch(() => {})
+    }
   }, [])
 
   const sendMessage = useCallback(
-    async (conversation: Conversation, content: string) => {
+    async (conversation: Conversation, content: string, replyTo?: MessageReplyRef) => {
       const text = content.trim().slice(0, 2000)
       if (!text) return
       const db = getDb()
-      await addDoc(collection(db, messagesPath(conversation)), { authorId: uid, content: text, ts: serverTimestamp() })
+      const payload: Record<string, unknown> = {
+        authorId: uid,
+        content: text,
+        ts: serverTimestamp(),
+      }
+      if (replyTo) {
+        payload.replyTo = {
+          id: replyTo.id,
+          authorId: replyTo.authorId,
+          content: replyTo.content.slice(0, 140),
+        }
+      }
+      await addDoc(collection(db, messagesPath(conversation)), payload)
       if (conversation.kind === 'dm') {
-        // Bildirim panelinin DM önizlemesi için son mesajın kısa özetini sohbet belgesine de yazıyoruz.
         await updateDoc(doc(db, 'dms', conversation.dmId), {
           updatedAt: serverTimestamp(),
           lastMessageText: text.slice(0, 160),
           lastMessageAuthorId: uid,
         }).catch(() => {})
       }
+    },
+    [uid],
+  )
+
+  const toggleReaction = useCallback(
+    async (conversation: Conversation, messageId: string, emoji: string, hasReacted: boolean) => {
+      const ref = doc(getDb(), messagesPath(conversation), messageId)
+      const snap = await getDoc(ref)
+      if (!snap.exists()) return
+      const current = (snap.data().reactions as Record<string, string[]>) ?? {}
+      const list = Array.isArray(current[emoji]) ? current[emoji] : []
+      const nextList = hasReacted ? list.filter((id) => id !== uid) : list.includes(uid) ? list : [...list, uid]
+      const nextReactions: Record<string, string[]> = { ...current }
+      if (nextList.length > 0) {
+        nextReactions[emoji] = nextList
+      } else {
+        delete nextReactions[emoji]
+      }
+      await updateDoc(ref, { reactions: nextReactions })
     },
     [uid],
   )
@@ -394,8 +467,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     [],
   )
 
-  // Her üye aynı anda yalnızca tek bir role sahip olabilir: geçerli rol kimliklerine süzülen dizi
-  // burada en fazla bir öğeye indirilir, böylece tekil-rol kuralı bu fonksiyonu çağıran her yerde geçerli olur.
   const saveServerRoles = useCallback(
     async (serverId: string, roles: Role[], memberRoles: Record<string, string[]>) => {
       const server = serversRef.current.find((s) => s.id === serverId)
@@ -416,8 +487,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     [],
   )
 
-  // Bir üyeye yeni rol atandığında önceki rolü otomatik olarak düşer: üye her zaman en fazla bir role sahip olur.
-  // Kendi rolünü değiştirmeyi hem burada hem de Firestore kurallarında (noSelfEscalation) engelleriz.
   const assignMemberRole = useCallback(
     async (serverId: string, memberId: string, roleId: string) => {
       if (memberId === uid) throw new Error('Kendi rolünü değiştiremezsin.')
@@ -474,10 +543,12 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     const current = voiceRef.current
     if (!current) return
     setVoice(null)
-    if (prefsRef.current.voiceSounds) playCueSound('leave')
-    await updateDoc(doc(getDb(), 'servers', current.serverId, 'channels', current.channelId), {
-      voiceMembers: arrayRemove(uid),
-    }).catch(() => {})
+    if (!current.stealth && prefsRef.current.voiceSounds) playCueSound('leave')
+    if (!current.stealth) {
+      await updateDoc(doc(getDb(), 'servers', current.serverId, 'channels', current.channelId), {
+        voiceMembers: arrayRemove(uid),
+      }).catch(() => {})
+    }
   }, [uid])
 
   const joinVoice = useCallback(
@@ -485,37 +556,44 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       const current = voiceRef.current
       if (current?.serverId === server.id && current.channelId === channel.id) return
       if (current) await leaveVoice()
+      const isStealth = stealthServerIdRef.current === server.id
       setVoice({
         serverId: server.id,
         channelId: channel.id,
         serverName: server.name,
         channelName: channel.name,
-        muted: false,
+        muted: isStealth,
         deafened: false,
         camera: false,
+        stealth: isStealth,
       })
-      if (prefsRef.current.voiceSounds) playCueSound('join')
-      await updateDoc(doc(getDb(), 'servers', server.id, 'channels', channel.id), { voiceMembers: arrayUnion(uid) })
+      if (!isStealth && prefsRef.current.voiceSounds) playCueSound('join')
+      if (!isStealth) {
+        await updateDoc(doc(getDb(), 'servers', server.id, 'channels', channel.id), { voiceMembers: arrayUnion(uid) }).catch(
+          () => {},
+        )
+      }
     },
     [uid, leaveVoice],
   )
 
   useEffect(() => {
     const onHide = () => {
-      leaveVoice()
+      void leaveVoice()
     }
     window.addEventListener('pagehide', onHide)
     return () => {
       window.removeEventListener('pagehide', onHide)
-      leaveVoice()
+      void leaveVoice()
     }
   }, [leaveVoice])
 
   const toggleVoice = useCallback((key: 'muted' | 'deafened' | 'camera') => {
     setVoice((v) => {
       if (!v) return v
+      if (v.stealth && (key === 'muted' || key === 'camera')) return v
       const nextVal = !v[key]
-      if ((key === 'muted' || key === 'deafened') && prefsRef.current.voiceSounds) {
+      if ((key === 'muted' || key === 'deafened') && !v.stealth && prefsRef.current.voiceSounds) {
         playCueSound(nextVal ? 'mute' : 'unmute')
       }
       return { ...v, [key]: nextVal }
@@ -536,6 +614,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       openHome,
       openDm,
       openServer,
+      openServerStealth,
       openChannel,
       servers,
       serversLoaded,
@@ -544,6 +623,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       users: { ...users, [me.id]: me },
       ensureUsers,
       sendMessage,
+      toggleReaction,
       deleteMessage,
       createServer,
       joinServer,
@@ -566,6 +646,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       settings,
       openSettings,
       closeSettings,
+      stealthServerId,
     }),
     [
       me,
@@ -573,6 +654,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       openHome,
       openDm,
       openServer,
+      openServerStealth,
       openChannel,
       servers,
       serversLoaded,
@@ -581,6 +663,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       users,
       ensureUsers,
       sendMessage,
+      toggleReaction,
       deleteMessage,
       createServer,
       joinServer,
@@ -597,11 +680,13 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       leaveVoice,
       toggleVoice,
       mobileNavOpen,
+      setMobileNavOpen,
       showMembers,
       toggleMembers,
       settings,
       openSettings,
       closeSettings,
+      stealthServerId,
     ],
   )
 
@@ -642,7 +727,14 @@ export function useMessages(conversation: Conversation | null) {
           loaded: true,
           list: snap.docs.map((d) => {
             const data = d.data({ serverTimestamps: 'estimate' })
-            return { id: d.id, authorId: data.authorId, content: data.content, ts: toMillis(data.ts) }
+            return {
+              id: d.id,
+              authorId: data.authorId,
+              content: data.content,
+              ts: toMillis(data.ts),
+              replyTo: data.replyTo as MessageReplyRef | undefined,
+              reactions: (data.reactions as Record<string, string[]>) | undefined,
+            }
           }),
         })
       },

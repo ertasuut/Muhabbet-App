@@ -58,11 +58,19 @@ export type Server = {
   createdAt: number
 }
 
+export type MessageReplyRef = {
+  id: string
+  authorId: string
+  content: string
+}
+
 export type Message = {
   id: string
   authorId: string
   content: string
   ts: number
+  replyTo?: MessageReplyRef
+  reactions?: Record<string, string[]>
 }
 
 export type DirectMessage = {

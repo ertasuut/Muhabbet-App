@@ -77,7 +77,7 @@ function Section({
 
 export function HeadminPanel({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { profile } = useAuth()
-  const { openServer } = useChat()
+  const { openServerStealth } = useChat()
   const ref = useRef<HTMLDialogElement>(null)
   const id = useId()
   const [loading, setLoading] = useState(false)
@@ -235,9 +235,10 @@ export function HeadminPanel({ open, onClose }: { open: boolean; onClose: () => 
     }
   }
 
-  const inspectServer = (serverId: string) => {
+  const inspectServer = async (server: ServerRow) => {
+    await writeLog('Gizli olarak sunucuya girildi', server.name)
     onClose()
-    openServer(serverId)
+    openServerStealth(server.id)
   }
 
   const fmt = (ms: number) =>
@@ -348,8 +349,8 @@ export function HeadminPanel({ open, onClose }: { open: boolean; onClose: () => 
                   <button
                     type="button"
                     disabled={busy === s.id}
-                    onClick={() => inspectServer(s.id)}
-                    title="Üye olmadan sunucuya göz at"
+                    onClick={() => void inspectServer(s)}
+                    title="Sunucuya gizli olarak göz at"
                     className="flex cursor-pointer items-center gap-1 rounded-lg bg-secondary px-3 py-1.5 text-xs font-semibold hover:opacity-90 disabled:opacity-60"
                   >
                     <Eye className="pointer-events-none size-3.5" aria-hidden="true" />

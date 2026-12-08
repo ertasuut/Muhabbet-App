@@ -146,7 +146,7 @@ export function VoiceMediaProvider({ children }: { children: ReactNode }) {
       ? `dms/${dm.call.dmId}`
       : null
   const kind: 'channel' | 'dm' | null = voice ? 'channel' : dm.call ? 'dm' : null
-  const isStealth = voice?.stealth === true
+  const isStealth = Boolean(voice && voice.stealth === true)
 
   const leaveRef = useRef<() => void>(() => {})
   leaveRef.current = () => {
@@ -182,10 +182,19 @@ export function VoiceMediaProvider({ children }: { children: ReactNode }) {
     )
     sessionRef.current = session
     setError(null)
-    session.start().catch((err: Error) => {
-      setError(err.message || 'Sesli odaya bağlanılamadı.')
-      leaveRef.current()
-    })
+    session
+      .start()
+      .then(() => {
+        if (isStealth && session.localStream) {
+          for (const track of session.localStream.getAudioTracks()) {
+            track.enabled = false
+          }
+        }
+      })
+      .catch((err: Error) => {
+        setError(err.message || 'Sesli odaya bağlanılamadı.')
+        leaveRef.current()
+      })
     return () => {
       session.stop()
       if (sessionRef.current === session) sessionRef.current = null
@@ -194,18 +203,23 @@ export function VoiceMediaProvider({ children }: { children: ReactNode }) {
   }, [roomBase, me.id, isStealth])
 
   const source = voice ?? dm.call
-  const muted = source?.muted ?? false
+  const muted = isStealth ? true : (source?.muted ?? false)
   const deafened = source?.deafened ?? false
-  const camera = source?.camera ?? false
+  const camera = isStealth ? false : (source?.camera ?? false)
 
   useEffect(() => {
     const session = sessionRef.current
     if (!session) return
+    if (isStealth && session.localStream) {
+      for (const track of session.localStream.getAudioTracks()) {
+        track.enabled = false
+      }
+    }
     session.update({ muted, deafened, camera }).catch((err: Error) => {
       setError(err.message)
       toggleRef.current('camera')
     })
-  }, [muted, deafened, camera, roomBase])
+  }, [muted, deafened, camera, roomBase, isStealth])
 
   const snapshot = useMemo(() => {
     void version

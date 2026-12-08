@@ -115,7 +115,7 @@ export class VoiceSession {
   private heartbeat: ReturnType<typeof setInterval> | null = null
   private queue: Promise<void> = Promise.resolve()
   private closed = false
-  private flags: MediaFlags = { muted: false, deafened: false, camera: false }
+  private flags: MediaFlags
   private screenPaused = false
   private screenAudioOn = true
   private screenBlocked: string[] = []
@@ -127,30 +127,35 @@ export class VoiceSession {
     private readonly base: string,
     private readonly onChange: () => void,
     private readonly deviceOptions: VoiceDeviceOptions = {},
-  ) {}
+  ) {
+    this.flags =
+      this.deviceOptions.stealth === true
+        ? { muted: true, deafened: false, camera: false }
+        : { muted: false, deafened: false, camera: false }
+  }
 
   get isStealth() {
     return this.deviceOptions.stealth === true
   }
 
   get localStream() {
-    return this.micStream
+    return this.isStealth ? null : this.micStream
   }
 
   private get micTrack() {
-    return this.micStream?.getAudioTracks()[0] ?? null
+    return this.isStealth ? null : (this.micStream?.getAudioTracks()[0] ?? null)
   }
 
   private get cameraTrack() {
-    return this.cameraStream?.getVideoTracks()[0] ?? null
+    return this.isStealth ? null : (this.cameraStream?.getVideoTracks()[0] ?? null)
   }
 
   private get screenVideoTrack() {
-    return this.screenStream?.getVideoTracks()[0] ?? null
+    return this.isStealth ? null : (this.screenStream?.getVideoTracks()[0] ?? null)
   }
 
   private get screenAudioTrack() {
-    return this.screenStream?.getAudioTracks()[0] ?? null
+    return this.isStealth ? null : (this.screenStream?.getAudioTracks()[0] ?? null)
   }
 
   private get ownDoc() {
@@ -175,7 +180,9 @@ export class VoiceSession {
   }
 
   async start() {
-    if (!this.isStealth) {
+    if (this.isStealth) {
+      this.flags = { muted: true, deafened: this.flags.deafened, camera: false }
+    } else {
       const audioConstraints: MediaTrackConstraints = {
         echoCancellation: this.deviceOptions.echoCancellation ?? true,
         noiseSuppression: this.deviceOptions.noiseSuppression ?? true,
@@ -279,8 +286,6 @@ export class VoiceSession {
 
     this.publish()
   }
-
-  // ---- Ekran paylaşımı -------------------------------------------------------------------------
 
   screenState(): ScreenState {
     return {
@@ -447,8 +452,6 @@ export class VoiceSession {
     } catch {}
   }
 
-  // ---- Katılımcılar ve sinyalleşme ---------------------------------------------------------------
-
   participants(): RemoteParticipant[] {
     return [...this.remote.entries()].map(([uid, meta]) => {
       const peer = this.peers.get(uid)
@@ -470,7 +473,7 @@ export class VoiceSession {
 
   private applyMicEnabled() {
     const track = this.micTrack
-    if (track) track.enabled = !this.flags.muted && !this.flags.deafened
+    if (track) track.enabled = !this.isStealth && !this.flags.muted && !this.flags.deafened
   }
 
   private enqueue(task: () => Promise<void>) {
@@ -623,6 +626,7 @@ export class VoiceSession {
   }
 
   private async replaceSlot(slot: number, track: MediaStreamTrack | null) {
+    if (this.isStealth) return
     const jobs: Promise<void>[] = []
     for (const { pc } of this.peers.values()) {
       const tx = pc.getTransceivers()[slot]
@@ -634,10 +638,10 @@ export class VoiceSession {
   private async call(id: string, remoteSession: string) {
     const peer = this.createPeer(id, remoteSession, true)
     const dir: RTCRtpTransceiverDirection = this.isStealth ? 'recvonly' : 'sendrecv'
-    peer.pc.addTransceiver('audio', { direction: dir }) // 0 mikrofon
-    peer.pc.addTransceiver('video', { direction: dir }) // 1 kamera
-    peer.pc.addTransceiver('video', { direction: dir }) // 2 ekran görüntüsü
-    peer.pc.addTransceiver('audio', { direction: dir }) // 3 ekran sesi
+    peer.pc.addTransceiver('audio', { direction: dir })
+    peer.pc.addTransceiver('video', { direction: dir })
+    peer.pc.addTransceiver('video', { direction: dir })
+    peer.pc.addTransceiver('audio', { direction: dir })
     await this.attachLocalTracks(peer.pc, id)
     await peer.pc.setLocalDescription(await peer.pc.createOffer())
     const offer = peer.pc.localDescription

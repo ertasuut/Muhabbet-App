@@ -36,6 +36,15 @@ import { useDmCallState } from './dm-call-state'
 import { UserAvatar } from './user-avatar'
 
 const STALE_MS = 90_000
+const STEALTH_KEY = 'muhabbet.headmin.stealth'
+
+function readStealth(): boolean {
+  try {
+    return window.localStorage.getItem(STEALTH_KEY) === '1'
+  } catch {
+    return false
+  }
+}
 
 function StreamVideo({ stream, mirrored }: { stream: MediaStream; mirrored: boolean }) {
   const ref = useRef<HTMLVideoElement>(null)
@@ -135,7 +144,6 @@ function ScreenStage({ uid, user, users }: { uid: string; user?: UserProfile; us
     el.srcObject = stream
   }, [stream, blocked])
 
-  // Yayıncı kendi yayınının sesini duymaz (yankı olmasın). İzleyici sesi yerel olarak yönetir.
   const silent = isMe || localMuted || deafened || blocked
   useEffect(() => {
     const el = videoRef.current
@@ -143,7 +151,6 @@ function ScreenStage({ uid, user, users }: { uid: string; user?: UserProfile; us
     el.muted = silent
     el.volume = Math.min(1, Math.max(0, volume / 100))
     el.play().catch(() => {
-      // Tarayıcı sesli otomatik oynatmayı engellerse sessiz başlatıp izleyiciye sesi açma seçeneği bırakırız.
       if (!el.muted) setLocalMuted(true)
     })
   }, [silent, volume, stream, blocked])
@@ -384,8 +391,21 @@ export function CallErrorBanner() {
 export function CallPanel({ extraIds = [] }: { extraIds?: string[] }) {
   const { me } = useChat()
   const media = useVoiceMedia()
+  const [stealth, setStealth] = useState(false)
+
+  useEffect(() => {
+    setStealth(readStealth())
+    const onStealth = (e: Event) => {
+      const detail = (e as CustomEvent<{ stealth?: boolean }>).detail
+      setStealth(typeof detail?.stealth === 'boolean' ? detail.stealth : readStealth())
+    }
+    window.addEventListener('muhabbet:headmin-stealth', onStealth)
+    return () => window.removeEventListener('muhabbet:headmin-stealth', onStealth)
+  }, [])
+
   const call = media.call
-  const ids = [...new Set([me.id, ...extraIds, ...Object.keys(media.participants)])]
+  const filteredExtraIds = stealth ? extraIds.filter((uid) => uid !== me.id) : extraIds
+  const ids = [...new Set([me.id, ...filteredExtraIds, ...Object.keys(media.participants)])]
   const users = useUsers(ids)
   if (!call) return null
 

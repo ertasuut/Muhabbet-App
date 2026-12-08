@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type ReactNode } from 'react'
 import { useRouter } from 'next/navigation'
-import { AtSign, Hash, Loader2, Menu, ShieldCheck, Users, Volume2, X } from 'lucide-react'
+import { AtSign, EyeOff, Hash, Loader2, LogOut, Menu, ShieldCheck, Users, Volume2, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { firebaseConfigured } from '@/lib/firebase'
 import { useAuth } from '@/components/auth/auth-provider'
@@ -21,6 +21,37 @@ import { SettingsModal } from './settings-modal'
 import { NotificationsProvider } from './notifications'
 import { HeadminPanel } from './headmin-panel'
 import { markDmReadOnStorage } from './notifications'
+
+function StealthBanner({ serverName }: { serverName: string }) {
+  const { openHome, voice, leaveVoice } = useChat()
+
+  const exitStealth = () => {
+    if (voice) void leaveVoice()
+    openHome()
+  }
+
+  return (
+    <div
+      role="status"
+      className="flex shrink-0 items-center justify-between gap-3 border-b border-dnd/30 bg-dnd/15 px-3 py-1.5 text-xs text-foreground"
+    >
+      <div className="flex min-w-0 items-center gap-2">
+        <EyeOff className="size-3.5 shrink-0 text-dnd" aria-hidden="true" />
+        <span className="truncate font-medium">
+          <strong>{serverName}</strong> sunucusunda gizli modda geziniyorsun (mikrofon kapalı, üyelere görünmezsin).
+        </span>
+      </div>
+      <button
+        type="button"
+        onClick={exitStealth}
+        className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-dnd/40 bg-background/80 px-2 py-0.5 font-semibold text-dnd hover:bg-dnd hover:text-white"
+      >
+        <LogOut className="size-3" aria-hidden="true" />
+        <span>Gizli Moddan Çık</span>
+      </button>
+    </div>
+  )
+}
 
 function MainHeader({
   icon: Icon,
@@ -133,7 +164,7 @@ function DmContent({ dmId }: { dmId: string }) {
 }
 
 function MainContent() {
-  const { view, servers, serversLoaded, channels, showMembers, openHome } = useChat()
+  const { view, servers, serversLoaded, channels, showMembers, openHome, stealthServerId } = useChat()
 
   useEffect(() => {
     if (view.kind === 'channel' && serversLoaded && !servers.some((s) => s.id === view.serverId)) {
@@ -157,6 +188,8 @@ function MainContent() {
   const channel = channels.find((c) => c.id === view.channelId)
   if (!server || !channel) return <Placeholder text="Kanal yükleniyor" />
 
+  const isStealth = stealthServerId === server.id
+
   return (
     <>
       <main className="flex min-w-0 flex-1 flex-col bg-background">
@@ -166,6 +199,7 @@ function MainContent() {
           subtitle={channel.topic}
           canToggleMembers={channel.type === 'text'}
         />
+        {isStealth && <StealthBanner serverName={server.name} />}
         {channel.type === 'text' ? (
           <ChatView
             key={`${server.id}/${channel.id}`}
