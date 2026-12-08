@@ -31,7 +31,9 @@ export type Permission =
   | 'manage_channels'
   | 'manage_roles'
   | 'manage_messages'
+  | 'moderate_members'
   | 'kick_members'
+  | 'ban_members'
 
 export type Role = {
   id: string
@@ -50,6 +52,12 @@ export type ServerEmoji = {
   imageUrl: string
   createdBy: string
   createdAt: number
+}
+
+export type ServerBanMeta = {
+  reason?: string
+  by: string
+  at: number
 }
 
 export const CUSTOM_EMOJI_PREFIX = 'custom:'
@@ -79,6 +87,9 @@ export type Server = {
   bannerUrl?: string
   ownerId: string
   members: string[]
+  bannedMembers?: string[]
+  bannedMeta?: Record<string, ServerBanMeta>
+  timeouts?: Record<string, number>
   roles?: Role[]
   memberRoles?: Record<string, string[]>
   createdAt: number

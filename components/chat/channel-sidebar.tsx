@@ -23,7 +23,7 @@ import {
 import { cn } from '@/lib/utils'
 import { statusLabel, type Server, type Status } from '@/lib/types'
 import { canAccessServerSettings, hasPermission } from '@/lib/permissions'
-import { useAuth } from '@/components/auth/auth-provider'
+import { authErrorMessage, useAuth } from '@/components/auth/auth-provider'
 import { dmPartner, useChat, useUsers } from './store'
 import { useNotifications } from './notifications'
 import { UserAvatar } from './user-avatar'
@@ -171,22 +171,42 @@ function SidebarRoleBadge({ item }: { item: SidebarRoleBadgeItem }) {
 }
 
 function ServerMenu({ serverId }: { serverId: string }) {
-  const { servers, me, createChannel, createInviteCode, openSettings } = useChat()
+  const { servers, me, createChannel, createInviteCode, leaveServer, openSettings } = useChat()
   const server = servers.find((s) => s.id === serverId)
   const [open, setOpen] = useState(false)
   const [copied, setCopied] = useState(false)
   const [creatingCode, setCreatingCode] = useState(false)
+  const [leaving, setLeaving] = useState(false)
+  const [menuError, setMenuError] = useState<string | null>(null)
   const [latestCode, setLatestCode] = useState<string | null>(null)
   const [dialog, setDialog] = useState(false)
   if (!server) return <header className="h-12 shrink-0 border-b border-border" />
   const canManageChannels = hasPermission(server, me.id, 'manage_channels', me.isHeadAdmin)
   const canOpenServerSettings = canAccessServerSettings(server, me.id, me.isHeadAdmin)
+  const canLeaveServer = server.ownerId !== me.id && server.members.includes(me.id)
+
+  const handleLeaveServer = async () => {
+    if (!window.confirm(`"${server.name}" sunucusundan ayrılmak istediğine emin misin?`)) return
+    setLeaving(true)
+    setMenuError(null)
+    try {
+      await leaveServer(server.id)
+      setOpen(false)
+    } catch (err) {
+      setMenuError(authErrorMessage(err))
+    } finally {
+      setLeaving(false)
+    }
+  }
 
   return (
     <div className="relative">
       <button
         type="button"
-        onClick={() => setOpen((o) => !o)}
+        onClick={() => {
+          setMenuError(null)
+          setOpen((o) => !o)
+        }}
         aria-expanded={open}
         className="flex h-12 w-full shrink-0 items-center justify-between border-b border-border px-4 shadow-sm hover:bg-accent/40"
       >
@@ -195,11 +215,17 @@ function ServerMenu({ serverId }: { serverId: string }) {
       </button>
       {open && (
         <div className="absolute inset-x-2 top-14 z-20 flex flex-col gap-0.5 rounded-lg border border-border bg-rail p-1.5 shadow-xl">
+          {menuError && (
+            <p role="alert" className="rounded-md bg-dnd/15 px-2 py-1.5 text-xs text-dnd">
+              {menuError}
+            </p>
+          )}
           <button
             type="button"
             disabled={creatingCode}
             onClick={async () => {
               setCreatingCode(true)
+              setMenuError(null)
               try {
                 const nextCode = await createInviteCode(server.id)
                 setLatestCode(nextCode)
@@ -247,6 +273,20 @@ function ServerMenu({ serverId }: { serverId: string }) {
               Sunucu ayarları
               <Settings className="size-4" aria-hidden="true" />
             </button>
+          )}
+          {canLeaveServer && (
+            <>
+              <div className="my-0.5 h-px bg-border" aria-hidden="true" />
+              <button
+                type="button"
+                disabled={leaving}
+                onClick={() => void handleLeaveServer()}
+                className="flex items-center justify-between rounded-md px-2 py-2 text-left text-sm font-medium text-dnd hover:bg-dnd hover:text-white disabled:opacity-50"
+              >
+                {leaving ? 'Ayrılınıyor...' : 'Sunucudan ayrıl'}
+                <LogOut className="size-4" aria-hidden="true" />
+              </button>
+            </>
           )}
         </div>
       )}

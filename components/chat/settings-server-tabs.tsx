@@ -4,8 +4,11 @@ import { useEffect, useRef, useState } from 'react'
 import {
   ArrowDown,
   ArrowUp,
+  Ban,
   Check,
+  Clock,
   Copy,
+  Crown,
   Hash,
   Pencil,
   Plus,
@@ -58,6 +61,23 @@ const ownerColorOptions: { value: OwnerBadgeColor; label: string; swatch: string
   { value: 'violet', label: 'Mor', swatch: 'bg-violet-400' },
   { value: 'sky', label: 'Mavi', swatch: 'bg-sky-400' },
 ]
+
+const TIMEOUT_DURATIONS: { label: string; ms: number }[] = [
+  { label: '5 dk', ms: 5 * 60_000 },
+  { label: '15 dk', ms: 15 * 60_000 },
+  { label: '1 saat', ms: 60 * 60_000 },
+  { label: '1 gün', ms: 24 * 60 * 60_000 },
+]
+
+function formatRemainingTimeout(expiresAt: number, now: number): string {
+  const diffSec = Math.max(1, Math.ceil((expiresAt - now) / 1000))
+  if (diffSec < 60) return `${diffSec} sn`
+  const diffMin = Math.ceil(diffSec / 60)
+  if (diffMin < 60) return `${diffMin} dk`
+  const diffHours = Math.ceil(diffMin / 60)
+  if (diffHours < 24) return `${diffHours} sa`
+  return `${Math.ceil(diffHours / 24)} gün`
+}
 
 export function ServerOverviewTab({ server }: { server: Server }) {
   const { me, updateServer, deleteServer, createInviteCode } = useChat()
@@ -853,15 +873,26 @@ export function ServerChannelsTab({ server }: { server: Server }) {
 }
 
 export function ServerMembersTab({ server }: { server: Server }) {
-  const { me, assignMemberRole, kickMember } = useChat()
+  const { me, assignMemberRole, kickMember, banMember, setMemberTimeout, transferOwnership } = useChat()
   const users = useUsers(server.members)
   const members = server.members.map((id) => users[id]).filter(Boolean)
   const allRoles = sortRoles(server.roles ?? [])
   const canManageRoles = hasPermission(server, me.id, 'manage_roles', me.isHeadAdmin)
+  const canModerateMembers = hasPermission(server, me.id, 'moderate_members', me.isHeadAdmin)
   const canKick = hasPermission(server, me.id, 'kick_members', me.isHeadAdmin)
+  const canBan = hasPermission(server, me.id, 'ban_members', me.isHeadAdmin)
+  const canTransferOwner = server.ownerId === me.id || !!me.isHeadAdmin
+
   const [editingUid, setEditingUid] = useState<string | null>(null)
+  const [mutingUid, setMutingUid] = useState<string | null>(null)
   const [busyUid, setBusyUid] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [now, setNow] = useState(() => Date.now())
+
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 15_000)
+    return () => clearInterval(id)
+  }, [])
 
   const pickMemberRole = async (uid: string, roleId: string) => {
     setBusyUid(uid)
@@ -888,11 +919,51 @@ export function ServerMembersTab({ server }: { server: Server }) {
     }
   }
 
+  const handleBan = async (u: { id: string; name: string }) => {
+    if (!window.confirm(`${u.name} adlı üyeyi sunucudan kalıcı olarak yasaklamak istediğine emin misin?`)) return
+    const reasonInput = window.prompt('Yasaklama sebebi (isteğe bağlı):') ?? ''
+    setBusyUid(u.id)
+    setError(null)
+    try {
+      await banMember(server.id, u.id, reasonInput)
+    } catch (err) {
+      setError(authErrorMessage(err))
+    } finally {
+      setBusyUid(null)
+    }
+  }
+
+  const handleTimeout = async (uid: string, durationMs: number | null) => {
+    setBusyUid(uid)
+    setError(null)
+    try {
+      await setMemberTimeout(server.id, uid, durationMs)
+      setMutingUid(null)
+    } catch (err) {
+      setError(authErrorMessage(err))
+    } finally {
+      setBusyUid(null)
+    }
+  }
+
+  const handleTransferOwnership = async (u: { id: string; name: string }) => {
+    if (!window.confirm(`${u.name} adlı üyeye sunucu kuruculuğunu devretmek istediğine emin misin?`)) return
+    setBusyUid(u.id)
+    setError(null)
+    try {
+      await transferOwnership(server.id, u.id)
+    } catch (err) {
+      setError(authErrorMessage(err))
+    } finally {
+      setBusyUid(null)
+    }
+  }
+
   return (
     <div>
       <SectionTitle
         title={`Üyeler — ${server.members.length}`}
-        description="Sunucudaki üyeleri, sahip oldukları rolü ve yetki işlemlerini yönet. Kimse kendi rolünü değiştiremez."
+        description="Üyelerin rollerini, geçici susturma sürelerini, atma/yasaklama işlemlerini ve kuruculuk devrini yönet."
       />
       {error && (
         <p role="alert" className="mb-3 rounded-lg bg-dnd/15 px-3 py-2 text-xs text-dnd">
@@ -907,6 +978,10 @@ export function ServerMembersTab({ server }: { server: Server }) {
             const assigned = getMemberRoles(server, u.id)
             const topRole = getTopRole(server, u.id)
             const isEditing = editingUid === u.id
+            const isMuting = mutingUid === u.id
+            const mutedUntil = server.timeouts?.[u.id] ?? 0
+            const isMuted = mutedUntil > now
+
             return (
               <li key={u.id} className="py-3 first:pt-0 last:pb-0">
                 <div className="flex flex-wrap items-center gap-3">
@@ -916,6 +991,12 @@ export function ServerMembersTab({ server }: { server: Server }) {
                       <span style={{ color: topRole?.color }}>{u.name}</span>
                       {u.isHeadAdmin && <HeadAdminBadge compact />}
                       {isOwner && <OwnerBadge serverId={server.id} compact />}
+                      {isMuted && (
+                        <span className="inline-flex items-center gap-1 rounded bg-dnd/15 px-1.5 py-0.5 text-[10px] font-semibold text-dnd">
+                          <Clock className="size-3" aria-hidden="true" />
+                          Susturuldu ({formatRemainingTimeout(mutedUntil, now)})
+                        </span>
+                      )}
                     </p>
                     <p className="truncate text-xs text-muted-foreground">
                       @{u.handle} • {u.activity || statusLabel[u.status]}
@@ -940,12 +1021,49 @@ export function ServerMembersTab({ server }: { server: Server }) {
                     {canManageRoles && allRoles.length > 0 && !isSelf && (
                       <button
                         type="button"
-                        onClick={() => setEditingUid(isEditing ? null : u.id)}
+                        onClick={() => {
+                          setMutingUid(null)
+                          setEditingUid(isEditing ? null : u.id)
+                        }}
                         disabled={busyUid === u.id}
                         className="inline-flex items-center gap-1 rounded-full border border-dashed border-border px-2.5 py-0.5 text-xs font-medium text-muted-foreground hover:border-primary hover:text-foreground"
                       >
                         <Plus className="size-3" aria-hidden="true" />
                         Rol
+                      </button>
+                    )}
+
+                    {canModerateMembers && !isOwner && !isSelf && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingUid(null)
+                          setMutingUid(isMuting ? null : u.id)
+                        }}
+                        disabled={busyUid === u.id}
+                        aria-label={`${u.name} üyesini sustur`}
+                        title="Geçici Sustur"
+                        className={cn(
+                          'inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium hover:bg-accent disabled:opacity-40',
+                          isMuted ? 'text-dnd' : 'text-muted-foreground hover:text-foreground',
+                        )}
+                      >
+                        <Clock className="size-3.5" aria-hidden="true" />
+                        Sustur
+                      </button>
+                    )}
+
+                    {canTransferOwner && !isOwner && !isSelf && (
+                      <button
+                        type="button"
+                        onClick={() => void handleTransferOwnership(u)}
+                        disabled={busyUid === u.id}
+                        aria-label={`${u.name} üyesine kuruculuğu devret`}
+                        title="Kuruculuğu Devret"
+                        className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-amber-400 hover:bg-amber-400/15 disabled:opacity-40"
+                      >
+                        <Crown className="size-3.5" aria-hidden="true" />
+                        Devret
                       </button>
                     )}
 
@@ -959,6 +1077,19 @@ export function ServerMembersTab({ server }: { server: Server }) {
                         className="rounded-md p-1.5 text-muted-foreground hover:bg-dnd/15 hover:text-dnd disabled:opacity-40"
                       >
                         <UserMinus className="size-4" aria-hidden="true" />
+                      </button>
+                    )}
+
+                    {canBan && !isOwner && !isSelf && (
+                      <button
+                        type="button"
+                        onClick={() => void handleBan(u)}
+                        disabled={busyUid === u.id}
+                        aria-label={`${u.name} üyesini yasakla`}
+                        title="Sunucudan Yasakla"
+                        className="rounded-md p-1.5 text-muted-foreground hover:bg-dnd/15 hover:text-dnd disabled:opacity-40"
+                      >
+                        <Ban className="size-4" aria-hidden="true" />
                       </button>
                     )}
                   </div>
@@ -993,10 +1124,133 @@ export function ServerMembersTab({ server }: { server: Server }) {
                     })}
                   </div>
                 )}
+
+                {isMuting && canModerateMembers && !isOwner && !isSelf && (
+                  <div className="mt-3 flex flex-wrap items-center gap-1.5 rounded-lg border border-border bg-panel p-2.5">
+                    <span className="mr-1 text-xs font-semibold text-muted-foreground">Susturma süresi:</span>
+                    {TIMEOUT_DURATIONS.map((opt) => (
+                      <button
+                        key={opt.label}
+                        type="button"
+                        disabled={busyUid === u.id}
+                        onClick={() => void handleTimeout(u.id, opt.ms)}
+                        className="rounded-md border border-border bg-card px-2.5 py-1 text-xs font-medium hover:border-primary hover:text-foreground disabled:opacity-40"
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                    {isMuted && (
+                      <button
+                        type="button"
+                        disabled={busyUid === u.id}
+                        onClick={() => void handleTimeout(u.id, null)}
+                        className="rounded-md bg-dnd/15 px-2.5 py-1 text-xs font-semibold text-dnd hover:bg-dnd hover:text-white disabled:opacity-40"
+                      >
+                        Susturmayı Kaldır
+                      </button>
+                    )}
+                  </div>
+                )}
               </li>
             )
           })}
         </ul>
+      </SettingsCard>
+    </div>
+  )
+}
+
+export function ServerBansTab({ server }: { server: Server }) {
+  const { me, unbanMember } = useChat()
+  const canBan = hasPermission(server, me.id, 'ban_members', me.isHeadAdmin)
+  const bannedIds = Array.from(new Set(server.bannedMembers ?? []))
+  const allLookupIds = Array.from(
+    new Set([
+      ...bannedIds,
+      ...Object.values(server.bannedMeta ?? {})
+        .map((m) => m?.by)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0),
+    ]),
+  )
+  const users = useUsers(allLookupIds)
+  const [busyUid, setBusyUid] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  if (!canBan) {
+    return (
+      <SettingsCard className="py-10 text-center">
+        <Ban className="mx-auto size-10 text-muted-foreground" aria-hidden="true" />
+        <p className="mt-3 font-semibold">Yetkin bulunmuyor</p>
+        <p className="mt-1 text-sm text-muted-foreground">Yasaklananlar listesini yalnızca yetkili kullanıcılar görebilir.</p>
+      </SettingsCard>
+    )
+  }
+
+  const handleUnban = async (targetUid: string) => {
+    const label = users[targetUid]?.name ?? targetUid
+    if (!window.confirm(`${label} kullanıcısının yasağını kaldırmak istediğine emin misin?`)) return
+    setBusyUid(targetUid)
+    setError(null)
+    try {
+      await unbanMember(server.id, targetUid)
+    } catch (err) {
+      setError(authErrorMessage(err))
+    } finally {
+      setBusyUid(null)
+    }
+  }
+
+  return (
+    <div>
+      <SectionTitle
+        title={`Yasaklananlar — ${bannedIds.length}`}
+        description="Sunucudan yasaklanan kullanıcıları görüntüle ve yasağı kaldır."
+      />
+      {error && (
+        <p role="alert" className="mb-3 rounded-lg bg-dnd/15 px-3 py-2 text-xs text-dnd">
+          {error}
+        </p>
+      )}
+      <SettingsCard>
+        {bannedIds.length === 0 ? (
+          <div className="py-8 text-center">
+            <Ban className="mx-auto size-10 text-muted-foreground" aria-hidden="true" />
+            <p className="mt-3 font-semibold">Yasaklanan kullanıcı yok</p>
+            <p className="mt-1 text-sm text-muted-foreground">Bu sunucuda aktif bir yasak kaydı bulunmuyor.</p>
+          </div>
+        ) : (
+          <ul className="divide-y divide-border">
+            {bannedIds.map((targetUid) => {
+              const u = users[targetUid]
+              const meta = server.bannedMeta?.[targetUid]
+              const actorName = meta?.by ? users[meta.by]?.name ?? meta.by : null
+
+              return (
+                <li key={targetUid} className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <UserAvatar user={u} size="sm" ringClass="ring-card" showStatus={false} />
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-semibold">{u?.name ?? targetUid}</p>
+                      <p className="truncate text-xs text-muted-foreground">
+                        {u?.handle ? `@${u.handle}` : targetUid}
+                        {meta?.reason ? ` • Sebep: ${meta.reason}` : ''}
+                        {actorName ? ` • İşlem: ${actorName}` : ''}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busyUid === targetUid}
+                    onClick={() => void handleUnban(targetUid)}
+                    className="rounded-lg border border-border bg-secondary px-3 py-1.5 text-xs font-semibold text-secondary-foreground hover:bg-accent disabled:opacity-40"
+                  >
+                    {busyUid === targetUid ? 'Kaldırılıyor...' : 'Yasağı Kaldır'}
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+        )}
       </SettingsCard>
     </div>
   )

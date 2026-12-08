@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AtSign, CornerUpLeft, Hash, Loader2, Search, SendHorizontal, SmilePlus, Trash2, X } from 'lucide-react'
+import { AtSign, Ban, Clock, CornerUpLeft, Hash, Loader2, Search, SendHorizontal, ShieldAlert, SmilePlus, Trash2, Unlock, X } from 'lucide-react'
 import {
   getCustomEmojiId,
   toCustomEmojiKey,
@@ -29,6 +29,23 @@ const STANDARD_EMOJIS = [
   '😅', '😭', '😡', '✅', '❌', '👀',
   '🚀', '✨', '🤝', '🫡', '🥳', '💀',
 ]
+
+const TIMEOUT_DURATIONS: { label: string; ms: number }[] = [
+  { label: '5 dk', ms: 5 * 60_000 },
+  { label: '15 dk', ms: 15 * 60_000 },
+  { label: '1 saat', ms: 60 * 60_000 },
+  { label: '1 gün', ms: 24 * 60 * 60_000 },
+]
+
+function formatRemainingTimeout(expiresAt: number, now: number): string {
+  const diffSec = Math.max(1, Math.ceil((expiresAt - now) / 1000))
+  if (diffSec < 60) return `${diffSec} sn`
+  const diffMin = Math.ceil(diffSec / 60)
+  if (diffMin < 60) return `${diffMin} dk`
+  const diffHours = Math.ceil(diffMin / 60)
+  if (diffHours < 24) return `${diffHours} sa`
+  return `${Math.ceil(diffHours / 24)} gün`
+}
 
 function applyPendingReactions(
   reactions: Record<string, string[]> | undefined,
@@ -63,6 +80,15 @@ function RoleBadge({ role }: { role: Role }) {
     >
       {role.iconUrl && <img src={role.iconUrl} alt="" className="size-3 rounded-sm object-cover" />}
       {role.name}
+    </span>
+  )
+}
+
+function BannedLabel() {
+  return (
+    <span className="inline-flex items-center gap-1 rounded bg-dnd/15 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-dnd">
+      <Ban className="size-2.5" aria-hidden="true" />
+      Sunucudan yasaklandı
     </span>
   )
 }
@@ -232,6 +258,115 @@ function ReplySnippet({ replyTo, replyAuthor }: { replyTo: MessageReplyRef; repl
   )
 }
 
+function AuthorModerationPopover({
+  author,
+  isMuted,
+  isServerBanned,
+  mutedUntil,
+  now,
+  canTimeout,
+  canBan,
+  busy,
+  onTimeout,
+  onBan,
+  onUnban,
+  onClose,
+}: {
+  author?: UserProfile
+  isMuted: boolean
+  isServerBanned: boolean
+  mutedUntil: number
+  now: number
+  canTimeout: boolean
+  canBan: boolean
+  busy: boolean
+  onTimeout: (durationMs: number | null) => void
+  onBan: () => void
+  onUnban: () => void
+  onClose: () => void
+}) {
+  return (
+    <div
+      data-mod-popover=""
+      onClick={(e) => e.stopPropagation()}
+      className="absolute left-0 top-full z-40 mt-1.5 w-64 rounded-xl border border-border bg-rail p-2.5 text-left shadow-2xl"
+    >
+      <div className="mb-2 flex items-center justify-between gap-2 border-b border-border pb-2">
+        <div className="min-w-0">
+          <p className="truncate text-xs font-bold">{author?.name ?? 'Kullanıcı'}</p>
+          {author?.handle && <p className="truncate text-[11px] text-muted-foreground">@{author.handle}</p>}
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Moderasyon menüsünü kapat"
+          className="rounded p-0.5 text-muted-foreground hover:text-foreground"
+        >
+          <X className="size-3.5" aria-hidden="true" />
+        </button>
+      </div>
+
+      {canTimeout && (
+        <div className="mb-2">
+          <p className="mb-1.5 flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+            <Clock className="size-3" aria-hidden="true" />
+            Geçici Sustur {isMuted ? `(${formatRemainingTimeout(mutedUntil, now)})` : ''}
+          </p>
+          <div className="grid grid-cols-2 gap-1">
+            {TIMEOUT_DURATIONS.map((opt) => (
+              <button
+                key={opt.label}
+                type="button"
+                disabled={busy}
+                onClick={() => onTimeout(opt.ms)}
+                className="cursor-pointer rounded-md border border-border bg-panel px-2 py-1 text-xs font-medium hover:border-primary hover:bg-accent disabled:opacity-40"
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+          {isMuted && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onTimeout(null)}
+              className="mt-1 w-full cursor-pointer rounded-md bg-dnd/15 px-2 py-1 text-xs font-semibold text-dnd hover:bg-dnd hover:text-white disabled:opacity-40"
+            >
+              Susturmayı Kaldır
+            </button>
+          )}
+        </div>
+      )}
+
+      {canBan && (
+        <div className={canTimeout ? 'border-t border-border pt-2' : ''}>
+          {isServerBanned ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onUnban}
+              className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-md bg-primary/15 px-2.5 py-1.5 text-xs font-semibold text-primary hover:bg-primary hover:text-primary-foreground disabled:opacity-40"
+            >
+              <Unlock className="size-3.5" aria-hidden="true" />
+              Yasağı Kaldır
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onBan}
+              className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-md bg-dnd/15 px-2.5 py-1.5 text-xs font-semibold text-dnd hover:bg-dnd hover:text-white disabled:opacity-40"
+            >
+              <Ban className="size-3.5" aria-hidden="true" />
+              Sunucudan Yasakla
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function MessageRow({
   message,
   reactions,
@@ -243,13 +378,27 @@ function MessageRow({
   topRole,
   serverId,
   isOwner,
+  isServerBanned,
+  isMuted,
+  mutedUntil,
+  now,
   ownerNameColor,
   myId,
   grouped,
   compact,
   canDelete,
+  canModerateAuthor,
+  canTimeoutAuthor,
+  canBanAuthor,
+  modBusy,
+  isModOpen,
   isActive,
   isPickerOpen,
+  onToggleMod,
+  onCloseMod,
+  onTimeoutAuthor,
+  onBanAuthor,
+  onUnbanAuthor,
   onToggleActive,
   onTogglePicker,
   onCloseActions,
@@ -267,13 +416,27 @@ function MessageRow({
   topRole?: Role
   serverId?: string
   isOwner: boolean
+  isServerBanned: boolean
+  isMuted: boolean
+  mutedUntil: number
+  now: number
   ownerNameColor?: string
   myId: string
   grouped: boolean
   compact: boolean
   canDelete: boolean
+  canModerateAuthor: boolean
+  canTimeoutAuthor: boolean
+  canBanAuthor: boolean
+  modBusy: boolean
+  isModOpen: boolean
   isActive: boolean
   isPickerOpen: boolean
+  onToggleMod: () => void
+  onCloseMod: () => void
+  onTimeoutAuthor: (durationMs: number | null) => void
+  onBanAuthor: () => void
+  onUnbanAuthor: () => void
   onToggleActive: () => void
   onTogglePicker: (openBelow: boolean) => void
   onCloseActions: () => void
@@ -302,7 +465,7 @@ function MessageRow({
 
   const handleRowClick = (e: React.MouseEvent<HTMLLIElement>) => {
     const target = e.target as HTMLElement
-    if (target.closest('button, a, input, textarea, [data-reaction-picker], [data-action-toolbar]')) return
+    if (target.closest('button, a, input, textarea, [data-reaction-picker], [data-action-toolbar], [data-mod-popover]')) return
     const selectedText = window.getSelection()?.toString().trim()
     if (selectedText) return
     e.stopPropagation()
@@ -322,6 +485,22 @@ function MessageRow({
       }`}
     >
       {isPickerOpen && <EmojiPickerPopover serverEmojis={serverEmojis} openBelow={openBelow} onPick={pickEmoji} />}
+      {canModerateAuthor && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation()
+            onCloseActions()
+            onToggleMod()
+          }}
+          aria-label={`${author?.name ?? 'Kullanıcı'} moderasyon işlemleri`}
+          aria-expanded={isModOpen}
+          title={isServerBanned ? 'Sustur / Yasağı Kaldır' : 'Sustur / Yasakla'}
+          className="cursor-pointer rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-dnd sm:p-1"
+        >
+          <ShieldAlert className="size-4 sm:size-3.5" aria-hidden="true" />
+        </button>
+      )}
       <button
         type="button"
         onClick={(e) => {
@@ -375,7 +554,7 @@ function MessageRow({
         data-message-row=""
         onClick={handleRowClick}
         className={`group relative flex flex-col px-4 py-0.5 hover-fine:hover:bg-foreground/[0.03] ${
-          isActive ? 'bg-foreground/[0.04]' : ''
+          isActive || isModOpen ? 'bg-foreground/[0.04]' : ''
         }`}
       >
         {message.replyTo && (
@@ -383,7 +562,7 @@ function MessageRow({
             <ReplySnippet replyTo={message.replyTo} replyAuthor={replyAuthor} />
           </div>
         )}
-        <div className="flex items-baseline gap-2">
+        <div className="relative flex items-baseline gap-2">
           <time
             dateTime={new Date(message.ts).toISOString()}
             className="w-11 shrink-0 text-[11px] text-muted-foreground"
@@ -392,16 +571,68 @@ function MessageRow({
           </time>
           <div className="min-w-0 flex-1">
             <p className="whitespace-pre-wrap break-words leading-relaxed text-foreground/90">
-              <span className="mr-1.5 inline-flex items-center gap-1 font-semibold" style={{ color: displayColor }}>
-                {author?.name ?? '...'}
-                {author?.isHeadAdmin && <HeadAdminBadge compact />}
-                {isOwner && serverId && <OwnerBadge serverId={serverId} compact />}
-                :
-              </span>
+              {canModerateAuthor ? (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onToggleMod()
+                  }}
+                  aria-expanded={isModOpen}
+                  className={`mr-1.5 inline-flex cursor-pointer items-center gap-1 font-semibold hover:underline ${
+                    isServerBanned ? 'line-through opacity-75' : ''
+                  }`}
+                  style={{ color: displayColor }}
+                >
+                  {author?.name ?? '...'}
+                  {author?.isHeadAdmin && <HeadAdminBadge compact />}
+                  {isOwner && serverId && <OwnerBadge serverId={serverId} compact />}
+                  :
+                </button>
+              ) : (
+                <span
+                  className={`mr-1.5 inline-flex items-center gap-1 font-semibold ${
+                    isServerBanned ? 'line-through opacity-75' : ''
+                  }`}
+                  style={{ color: displayColor }}
+                >
+                  {author?.name ?? '...'}
+                  {author?.isHeadAdmin && <HeadAdminBadge compact />}
+                  {isOwner && serverId && <OwnerBadge serverId={serverId} compact />}
+                  :
+                </span>
+              )}
+              {isServerBanned && (
+                <span className="mr-1.5 align-middle">
+                  <BannedLabel />
+                </span>
+              )}
+              {isMuted && (
+                <span className="mr-1.5 inline-flex items-center gap-0.5 rounded bg-dnd/15 px-1.5 py-0.5 text-[10px] font-semibold text-dnd">
+                  <Clock className="size-2.5" aria-hidden="true" />
+                  Susturuldu
+                </span>
+              )}
               {message.content}
             </p>
             <ReactionBar reactions={reactions} emojiMap={emojiMap} users={users} myId={myId} onToggle={onToggleReaction} />
           </div>
+          {isModOpen && (
+            <AuthorModerationPopover
+              author={author}
+              isMuted={isMuted}
+              isServerBanned={isServerBanned}
+              mutedUntil={mutedUntil}
+              now={now}
+              canTimeout={canTimeoutAuthor}
+              canBan={canBanAuthor}
+              busy={modBusy}
+              onTimeout={onTimeoutAuthor}
+              onBan={onBanAuthor}
+              onUnban={onUnbanAuthor}
+              onClose={onCloseMod}
+            />
+          )}
         </div>
         {actionToolbar}
       </li>
@@ -414,10 +645,10 @@ function MessageRow({
       data-message-row=""
       onClick={handleRowClick}
       className={`group relative flex gap-4 px-4 hover-fine:hover:bg-foreground/[0.03] ${
-        isActive ? 'bg-foreground/[0.04]' : ''
+        isActive || isModOpen ? 'bg-foreground/[0.04]' : ''
       } ${grouped && !message.replyTo ? 'py-0.5' : 'mt-4 py-0.5'}`}
     >
-      <div className="w-10 shrink-0">
+      <div className="relative w-10 shrink-0">
         {grouped && !message.replyTo ? (
           <time
             dateTime={new Date(message.ts).toISOString()}
@@ -425,24 +656,96 @@ function MessageRow({
           >
             {timeFmt.format(message.ts)}
           </time>
+        ) : canModerateAuthor ? (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation()
+              onToggleMod()
+            }}
+            aria-label={`${author?.name ?? 'Kullanıcı'} moderasyon menüsü`}
+            aria-expanded={isModOpen}
+            className="cursor-pointer rounded-full transition-transform hover:scale-105"
+          >
+            <UserAvatar user={author} showStatus={false} />
+          </button>
         ) : (
           <UserAvatar user={author} showStatus={false} />
         )}
+        {isModOpen && (!grouped || !!message.replyTo) && (
+          <AuthorModerationPopover
+            author={author}
+            isMuted={isMuted}
+            isServerBanned={isServerBanned}
+            mutedUntil={mutedUntil}
+            now={now}
+            canTimeout={canTimeoutAuthor}
+            canBan={canBanAuthor}
+            busy={modBusy}
+            onTimeout={onTimeoutAuthor}
+            onBan={onBanAuthor}
+            onUnban={onUnbanAuthor}
+            onClose={onCloseMod}
+          />
+        )}
       </div>
-      <div className="min-w-0 flex-1">
+      <div className="relative min-w-0 flex-1">
         {message.replyTo && <ReplySnippet replyTo={message.replyTo} replyAuthor={replyAuthor} />}
         {(!grouped || !!message.replyTo) && (
           <p className="flex flex-wrap items-center gap-1.5">
-            <span className="font-semibold" style={{ color: displayColor }}>
-              {author?.name ?? '...'}
-            </span>
+            {canModerateAuthor ? (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onToggleMod()
+                }}
+                aria-expanded={isModOpen}
+                className={`cursor-pointer font-semibold hover:underline ${
+                  isServerBanned ? 'line-through opacity-75' : ''
+                }`}
+                style={{ color: displayColor }}
+              >
+                {author?.name ?? '...'}
+              </button>
+            ) : (
+              <span
+                className={`font-semibold ${isServerBanned ? 'line-through opacity-75' : ''}`}
+                style={{ color: displayColor }}
+              >
+                {author?.name ?? '...'}
+              </span>
+            )}
+            {isServerBanned && <BannedLabel />}
             {author?.isHeadAdmin && <HeadAdminBadge compact />}
             {isOwner && serverId && <OwnerBadge serverId={serverId} compact />}
             {topRole && !isDuplicateOwnerRole && <RoleBadge role={topRole} />}
+            {isMuted && (
+              <span className="inline-flex items-center gap-1 rounded bg-dnd/15 px-1.5 py-0.5 text-[10px] font-semibold text-dnd">
+                <Clock className="size-2.5" aria-hidden="true" />
+                Susturuldu ({formatRemainingTimeout(mutedUntil, now)})
+              </span>
+            )}
             <time dateTime={new Date(message.ts).toISOString()} className="text-xs text-muted-foreground">
               {dateFmt.format(message.ts)} {timeFmt.format(message.ts)}
             </time>
           </p>
+        )}
+        {isModOpen && grouped && !message.replyTo && (
+          <AuthorModerationPopover
+            author={author}
+            isMuted={isMuted}
+            isServerBanned={isServerBanned}
+            mutedUntil={mutedUntil}
+            now={now}
+            canTimeout={canTimeoutAuthor}
+            canBan={canBanAuthor}
+            busy={modBusy}
+            onTimeout={onTimeoutAuthor}
+            onBan={onBanAuthor}
+            onUnban={onUnbanAuthor}
+            onClose={onCloseMod}
+          />
         )}
         <p className="whitespace-pre-wrap break-words leading-relaxed text-foreground/90">{message.content}</p>
         <ReactionBar reactions={reactions} emojiMap={emojiMap} users={users} myId={myId} onToggle={onToggleReaction} />
@@ -457,6 +760,8 @@ function Composer({
   enterToSend,
   replyTarget,
   replyAuthorName,
+  disabled,
+  disabledNotice,
   onCancelReply,
   onSend,
 }: {
@@ -464,6 +769,8 @@ function Composer({
   enterToSend: boolean
   replyTarget: MessageReplyRef | null
   replyAuthorName?: string
+  disabled?: boolean
+  disabledNotice?: string | null
   onCancelReply: () => void
   onSend: (text: string) => Promise<void>
 }) {
@@ -472,10 +779,11 @@ function Composer({
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
   useEffect(() => {
-    if (replyTarget) textareaRef.current?.focus()
-  }, [replyTarget])
+    if (replyTarget && !disabled) textareaRef.current?.focus()
+  }, [replyTarget, disabled])
 
   const submit = () => {
+    if (disabled) return
     const text = value
     if (!text.trim()) return
     setValue('')
@@ -493,12 +801,18 @@ function Composer({
         submit()
       }}
     >
+      {disabledNotice && (
+        <div role="status" className="mb-2 flex items-center gap-2 rounded-lg border border-dnd/30 bg-dnd/10 px-3 py-2 text-xs font-medium text-dnd">
+          <Clock className="size-4 shrink-0" aria-hidden="true" />
+          <span>{disabledNotice}</span>
+        </div>
+      )}
       {error && (
         <p role="alert" className="mb-2 text-sm text-dnd">
           {error}
         </p>
       )}
-      {replyTarget && (
+      {replyTarget && !disabled && (
         <div className="flex items-center justify-between gap-2 rounded-t-lg border-x border-t border-border bg-panel px-3 py-1.5 text-xs text-muted-foreground">
           <div className="flex min-w-0 items-center gap-1.5">
             <CornerUpLeft className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
@@ -519,8 +833,8 @@ function Composer({
       )}
       <div
         className={`flex items-end gap-2 bg-input px-3 py-2 ${
-          replyTarget ? 'rounded-b-lg border-x border-b border-border' : 'rounded-lg'
-        }`}
+          replyTarget && !disabled ? 'rounded-b-lg border-x border-b border-border' : 'rounded-lg'
+        } ${disabled ? 'opacity-60' : ''}`}
       >
         <label htmlFor="composer" className="sr-only">
           {placeholder}
@@ -531,6 +845,7 @@ function Composer({
           rows={1}
           value={value}
           maxLength={2000}
+          disabled={disabled}
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Escape' && replyTarget) {
@@ -543,13 +858,13 @@ function Composer({
               submit()
             }
           }}
-          placeholder={placeholder}
-          className="max-h-40 min-h-8 flex-1 resize-none bg-transparent px-1 py-1 leading-relaxed outline-none placeholder:text-muted-foreground field-sizing-content"
+          placeholder={disabled ? 'Geçici olarak susturuldun' : placeholder}
+          className="max-h-40 min-h-8 flex-1 resize-none bg-transparent px-1 py-1 leading-relaxed outline-none placeholder:text-muted-foreground field-sizing-content disabled:cursor-not-allowed"
         />
         <button
           type="submit"
           aria-label="Gönder"
-          disabled={!value.trim()}
+          disabled={!!disabled || !value.trim()}
           className="rounded-md bg-primary p-1.5 text-primary-foreground transition-opacity disabled:opacity-40"
         >
           <SendHorizontal className="size-5" aria-hidden="true" />
@@ -560,7 +875,9 @@ function Composer({
 }
 
 export function ChatView({ conversation, title }: { conversation: Conversation; title: string }) {
-  const { me, servers, sendMessage, toggleReaction, deleteMessage } = useChat()
+  const chat = useChat()
+  const { me, servers, sendMessage, toggleReaction, deleteMessage, setMemberTimeout, banMember } = chat
+  const unbanMember = (chat as typeof chat & { unbanMember?: (serverId: string, uid: string) => Promise<void> }).unbanMember
   const { prefs } = useUserSettings()
   const { list, loaded } = useMessages(conversation)
   const isChannel = conversation.kind === 'channel'
@@ -568,6 +885,19 @@ export function ChatView({ conversation, title }: { conversation: Conversation; 
   const ownerBadgeConfig = useOwnerBadgeConfig(server?.id)
   const serverEmojis = useServerEmojis(isChannel ? conversation.serverId : undefined)
   const emojiMap = useMemo(() => new Map(serverEmojis.map((e) => [e.id, e])), [serverEmojis])
+  const bannedSet = useMemo(() => new Set(server?.bannedMembers ?? []), [server?.bannedMembers])
+
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 15_000)
+    return () => clearInterval(id)
+  }, [])
+
+  const mutedUntil = isChannel && !me.isHeadAdmin ? (server?.timeouts?.[me.id] ?? 0) : 0
+  const isTimedOut = mutedUntil > now
+  const timeoutNotice = isTimedOut
+    ? `Geçici olarak susturuldun (${dateFmt.format(mutedUntil)} ${timeFmt.format(mutedUntil)} tarihine kadar mesaj gönderemezsin).`
+    : null
 
   const userIds = useMemo(() => {
     const ids = new Set<string>()
@@ -586,17 +916,24 @@ export function ChatView({ conversation, title }: { conversation: Conversation; 
 
   const endRef = useRef<HTMLDivElement>(null)
   const [replyTarget, setReplyTarget] = useState<MessageReplyRef | null>(null)
-  const [reactionError, setReactionError] = useState<string | null>(null)
+  const [actionNotice, setActionNotice] = useState<{ type: 'error' | 'info'; text: string } | null>(null)
   const [pendingReactions, setPendingReactions] = useState<Record<string, Record<string, boolean>>>({})
   const [activeMessageId, setActiveMessageId] = useState<string | null>(null)
   const [pickerMessageId, setPickerMessageId] = useState<string | null>(null)
-  const canModerate = server ? hasPermission(server, me.id, 'manage_messages', me.isHeadAdmin) : false
+  const [modMessageId, setModMessageId] = useState<string | null>(null)
+  const [modBusy, setModBusy] = useState(false)
+
+  const canModerateMessages = server ? hasPermission(server, me.id, 'manage_messages', me.isHeadAdmin) : false
+  const canTimeoutMembers = server ? hasPermission(server, me.id, 'moderate_members', me.isHeadAdmin) : false
+  const canBanMembers = server ? hasPermission(server, me.id, 'ban_members', me.isHeadAdmin) : false
+  const isAdminOrOwner = server
+    ? Boolean(me.isHeadAdmin) || me.id === server.ownerId || hasPermission(server, me.id, 'administrator', me.isHeadAdmin)
+    : Boolean(me.isHeadAdmin)
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ block: 'end' })
   }, [list.length])
 
-  // Reconcile optimistic reaction overrides once Firestore snapshot matches the target state
   useEffect(() => {
     setPendingReactions((prev) => {
       const prevMsgIds = Object.keys(prev)
@@ -630,20 +967,21 @@ export function ChatView({ conversation, title }: { conversation: Conversation; 
     })
   }, [list, me.id])
 
-  // Close mobile message action toolbar & emoji picker when tapping outside
   useEffect(() => {
-    if (!activeMessageId && !pickerMessageId) return
+    if (!activeMessageId && !pickerMessageId && !modMessageId) return
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null
       if (!target) return
-      if (target.closest('[data-message-row], [data-reaction-picker], [data-action-toolbar]')) return
+      if (target.closest('[data-message-row], [data-reaction-picker], [data-action-toolbar], [data-mod-popover]')) return
       setActiveMessageId(null)
       setPickerMessageId(null)
+      setModMessageId(null)
     }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setActiveMessageId(null)
         setPickerMessageId(null)
+        setModMessageId(null)
       }
     }
     document.addEventListener('pointerdown', onPointerDown)
@@ -652,12 +990,12 @@ export function ChatView({ conversation, title }: { conversation: Conversation; 
       document.removeEventListener('pointerdown', onPointerDown)
       document.removeEventListener('keydown', onKeyDown)
     }
-  }, [activeMessageId, pickerMessageId])
+  }, [activeMessageId, pickerMessageId, modMessageId])
 
   const handleToggleReaction = useCallback(
     (messageId: string, emoji: string, hasReacted: boolean) => {
       const targetReacted = !hasReacted
-      setReactionError(null)
+      setActionNotice(null)
       setPendingReactions((prev) => ({
         ...prev,
         [messageId]: { ...(prev[messageId] ?? {}), [emoji]: targetReacted },
@@ -674,10 +1012,87 @@ export function ChatView({ conversation, title }: { conversation: Conversation; 
           else delete next[messageId]
           return next
         })
-        setReactionError(`Tepki hatası: ${authErrorMessage(err)}`)
+        setActionNotice({ type: 'error', text: `Tepki hatası: ${authErrorMessage(err)}` })
       })
     },
     [conversation, toggleReaction],
+  )
+
+  const handleTimeoutAuthor = useCallback(
+    async (targetUid: string, durationMs: number | null) => {
+      if (!server) return
+      setModBusy(true)
+      setActionNotice(null)
+      try {
+        await setMemberTimeout(server.id, targetUid, durationMs)
+        const targetName = users[targetUid]?.name ?? 'Kullanıcı'
+        setModMessageId(null)
+        setActionNotice({
+          type: 'info',
+          text: durationMs ? `${targetName} geçici olarak susturuldu.` : `${targetName} kullanıcısının susturması kaldırıldı.`,
+        })
+      } catch (err) {
+        setActionNotice({ type: 'error', text: authErrorMessage(err) })
+      } finally {
+        setModBusy(false)
+      }
+    },
+    [server, setMemberTimeout, users],
+  )
+
+  const handleBanAuthor = useCallback(
+    async (targetUid: string) => {
+      if (!server) return
+      const targetName = users[targetUid]?.name ?? 'Kullanıcı'
+      if (!window.confirm(`${targetName} adlı üyeyi sunucudan kalıcı olarak yasaklamak istediğine emin misin?`)) return
+      const rawReason = window.prompt(
+        isAdminOrOwner
+          ? 'Yasaklama sebebi (isteğe bağlı):'
+          : 'Yasaklama sebebi (zorunlu):',
+      )
+      if (rawReason === null) return
+      const trimmedReason = rawReason.trim()
+      if (!isAdminOrOwner && !trimmedReason) {
+        setActionNotice({ type: 'error', text: 'Yasaklama sebebi zorunludur.' })
+        return
+      }
+      const reason = trimmedReason || 'Sebep belirtilmedi'
+      setModBusy(true)
+      setActionNotice(null)
+      try {
+        await banMember(server.id, targetUid, reason)
+        setModMessageId(null)
+        setActionNotice({ type: 'info', text: `${targetName} sunucudan yasaklandı.` })
+      } catch (err) {
+        setActionNotice({ type: 'error', text: authErrorMessage(err) })
+      } finally {
+        setModBusy(false)
+      }
+    },
+    [server, banMember, users, isAdminOrOwner],
+  )
+
+  const handleUnbanAuthor = useCallback(
+    async (targetUid: string) => {
+      if (!server) return
+      const targetName = users[targetUid]?.name ?? 'Kullanıcı'
+      if (!unbanMember) {
+        setActionNotice({ type: 'error', text: 'Yasağı kaldırma fonksiyonu store üzerinde tanımlı değil.' })
+        return
+      }
+      setModBusy(true)
+      setActionNotice(null)
+      try {
+        await unbanMember(server.id, targetUid)
+        setModMessageId(null)
+        setActionNotice({ type: 'info', text: `${targetName} kullanıcısının sunucu yasağı kaldırıldı.` })
+      } catch (err) {
+        setActionNotice({ type: 'error', text: authErrorMessage(err) })
+      } finally {
+        setModBusy(false)
+      }
+    },
+    [server, unbanMember, users],
   )
 
   const Icon = isChannel ? Hash : AtSign
@@ -686,16 +1101,22 @@ export function ChatView({ conversation, title }: { conversation: Conversation; 
     <div
       className="flex min-h-0 flex-1 flex-col"
       onClick={() => {
-        if (activeMessageId || pickerMessageId) {
+        if (activeMessageId || pickerMessageId || modMessageId) {
           setActiveMessageId(null)
           setPickerMessageId(null)
+          setModMessageId(null)
         }
       }}
     >
-      {reactionError && (
-        <div role="alert" className="flex items-center justify-between bg-dnd/15 px-4 py-1.5 text-xs text-dnd">
-          <span>{reactionError}</span>
-          <button type="button" onClick={() => setReactionError(null)} className="font-semibold underline">
+      {actionNotice && (
+        <div
+          role={actionNotice.type === 'error' ? 'alert' : 'status'}
+          className={`flex items-center justify-between px-4 py-1.5 text-xs ${
+            actionNotice.type === 'error' ? 'bg-dnd/15 text-dnd' : 'bg-primary/15 text-foreground'
+          }`}
+        >
+          <span>{actionNotice.text}</span>
+          <button type="button" onClick={() => setActionNotice(null)} className="font-semibold underline">
             Kapat
           </button>
         </div>
@@ -724,6 +1145,15 @@ export function ChatView({ conversation, title }: { conversation: Conversation; 
               const effectiveReactions = applyPendingReactions(msg.reactions, pendingReactions[msg.id], me.id)
               const isRowActive = activeMessageId === msg.id
               const isRowPickerOpen = pickerMessageId === msg.id
+              const isRowModOpen = modMessageId === msg.id
+              const isAuthorOwner = !!server && msg.authorId === server.ownerId
+              const isServerBanned = isChannel && bannedSet.has(msg.authorId)
+              const isAuthorSelf = msg.authorId === me.id
+              const canTimeoutAuthor = isChannel && canTimeoutMembers && !isAuthorOwner && !isAuthorSelf
+              const canBanAuthor = isChannel && canBanMembers && !isAuthorOwner && !isAuthorSelf
+              const canModerateAuthor = canTimeoutAuthor || canBanAuthor
+              const authorMutedUntil = isChannel ? (server?.timeouts?.[msg.authorId] ?? 0) : 0
+              const isAuthorMuted = authorMutedUntil > now
 
               return (
                 <MessageRow
@@ -737,20 +1167,40 @@ export function ChatView({ conversation, title }: { conversation: Conversation; 
                   replyAuthor={msg.replyTo ? users[msg.replyTo.authorId] : undefined}
                   topRole={getTopRole(server, msg.authorId)}
                   serverId={server?.id}
-                  isOwner={!!server && msg.authorId === server.ownerId}
+                  isOwner={isAuthorOwner}
+                  isServerBanned={isServerBanned}
+                  isMuted={isAuthorMuted}
+                  mutedUntil={authorMutedUntil}
+                  now={now}
                   ownerNameColor={OWNER_BADGE_HEX[ownerBadgeConfig.color]}
                   myId={me.id}
                   grouped={grouped}
                   compact={prefs.messageDensity === 'compact'}
-                  canDelete={msg.authorId === me.id || canModerate}
+                  canDelete={msg.authorId === me.id || canModerateMessages}
+                  canModerateAuthor={canModerateAuthor}
+                  canTimeoutAuthor={canTimeoutAuthor}
+                  canBanAuthor={canBanAuthor}
+                  modBusy={modBusy}
+                  isModOpen={isRowModOpen}
                   isActive={isRowActive}
                   isPickerOpen={isRowPickerOpen}
+                  onToggleMod={() => {
+                    setPickerMessageId(null)
+                    setActiveMessageId(null)
+                    setModMessageId((cur) => (cur === msg.id ? null : msg.id))
+                  }}
+                  onCloseMod={() => setModMessageId(null)}
+                  onTimeoutAuthor={(durationMs) => void handleTimeoutAuthor(msg.authorId, durationMs)}
+                  onBanAuthor={() => void handleBanAuthor(msg.authorId)}
+                  onUnbanAuthor={() => void handleUnbanAuthor(msg.authorId)}
                   onToggleActive={() => {
                     setPickerMessageId(null)
+                    setModMessageId(null)
                     setActiveMessageId((cur) => (cur === msg.id ? null : msg.id))
                   }}
                   onTogglePicker={() => {
                     setActiveMessageId(msg.id)
+                    setModMessageId(null)
                     setPickerMessageId((cur) => (cur === msg.id ? null : msg.id))
                   }}
                   onCloseActions={() => {
@@ -780,6 +1230,8 @@ export function ChatView({ conversation, title }: { conversation: Conversation; 
         enterToSend={prefs.enterToSend}
         replyTarget={replyTarget}
         replyAuthorName={replyTarget ? users[replyTarget.authorId]?.name : undefined}
+        disabled={isTimedOut}
+        disabledNotice={timeoutNotice}
         onCancelReply={() => setReplyTarget(null)}
         onSend={async (text) => {
           const currentReply = replyTarget ?? undefined

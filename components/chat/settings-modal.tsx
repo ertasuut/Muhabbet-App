@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState, type ComponentType } from 'react'
 import {
+  Ban,
   Bell,
   Hash,
   Keyboard,
@@ -29,6 +30,7 @@ import {
   VoiceVideoTab,
 } from './settings-user-tabs'
 import {
+  ServerBansTab,
   ServerChannelsTab,
   ServerEmojisTab,
   ServerMembersTab,
@@ -60,6 +62,7 @@ const SERVER_ITEMS: NavItem<ServerSettingsTabId>[] = [
   { id: 'emojis', label: 'Emojiler', icon: SmilePlus, section: 'Sunucu Ayarları' },
   { id: 'channels', label: 'Kanallar', icon: Hash, section: 'Sunucu Ayarları' },
   { id: 'members', label: 'Üyeler', icon: Users, section: 'Sunucu Ayarları' },
+  { id: 'bans', label: 'Yasaklananlar', icon: Ban, section: 'Sunucu Ayarları' },
 ]
 
 export function SettingsModal() {
@@ -288,6 +291,7 @@ export function SettingsModal() {
                   {activeServerTab === 'emojis' && <ServerEmojisTab server={server} />}
                   {activeServerTab === 'channels' && <ServerChannelsTab server={server} />}
                   {activeServerTab === 'members' && <ServerMembersTab server={server} />}
+                  {activeServerTab === 'bans' && <ServerBansTab server={server} />}
                 </>
               )
             )}

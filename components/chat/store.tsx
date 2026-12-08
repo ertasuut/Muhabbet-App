@@ -40,6 +40,7 @@ import {
   type MessageReplyRef,
   type Role,
   type Server,
+  type ServerBanMeta,
   type ServerEmoji,
   type UserProfile,
 } from '@/lib/types'
@@ -84,6 +85,8 @@ type ChatContextValue = {
   createServer: (name: string) => Promise<void>
   createInviteCode: (serverId: string) => Promise<string>
   joinServer: (code: string) => Promise<void>
+  leaveServer: (serverId: string) => Promise<void>
+  transferOwnership: (serverId: string, newOwnerId: string) => Promise<void>
   updateServer: (serverId: string, data: { name?: string; color?: string; iconUrl?: string; bannerUrl?: string }) => Promise<void>
   addServerEmoji: (serverId: string, name: string, file: File) => Promise<void>
   renameServerEmoji: (serverId: string, emojiId: string, name: string) => Promise<void>
@@ -91,6 +94,9 @@ type ChatContextValue = {
   saveServerRoles: (serverId: string, roles: Role[], memberRoles: Record<string, string[]>) => Promise<void>
   assignMemberRole: (serverId: string, memberId: string, roleId: string) => Promise<void>
   kickMember: (serverId: string, memberId: string) => Promise<void>
+  banMember: (serverId: string, memberId: string, reason?: string) => Promise<void>
+  unbanMember: (serverId: string, targetUid: string) => Promise<void>
+  setMemberTimeout: (serverId: string, memberId: string, durationMs: number | null) => Promise<void>
   deleteServer: (serverId: string) => Promise<void>
   createChannel: (serverId: string, name: string, type: Channel['type']) => Promise<void>
   deleteChannel: (serverId: string, channelId: string) => Promise<void>
@@ -129,6 +135,14 @@ function generateUniqueInviteCode(): string {
 }
 
 function parseServerDoc(id: string, data: Record<string, unknown>): Server {
+  const rawTimeouts = (data.timeouts as Record<string, unknown> | undefined) ?? {}
+  const timeouts: Record<string, number> = {}
+  for (const [k, v] of Object.entries(rawTimeouts)) {
+    if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+      timeouts[k] = v
+    }
+  }
+
   return {
     id,
     name: String(data.name ?? 'Sunucu'),
@@ -138,6 +152,9 @@ function parseServerDoc(id: string, data: Record<string, unknown>): Server {
     bannerUrl: (data.bannerUrl as string) || undefined,
     ownerId: String(data.ownerId ?? ''),
     members: Array.isArray(data.members) ? (data.members as string[]) : [],
+    bannedMembers: Array.isArray(data.bannedMembers) ? (data.bannedMembers as string[]) : [],
+    bannedMeta: (data.bannedMeta as Record<string, ServerBanMeta>) ?? {},
+    timeouts,
     roles: Array.isArray(data.roles) ? (data.roles as Role[]) : [],
     memberRoles: (data.memberRoles as Record<string, string[]>) ?? {},
     createdAt: toMillis(data.createdAt),
@@ -351,6 +368,15 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     async (conversation: Conversation, content: string, replyTo?: MessageReplyRef) => {
       const text = content.trim().slice(0, 2000)
       if (!text) return
+
+      if (conversation.kind === 'channel' && !isHeadAdmin) {
+        const srv = serversRef.current.find((s) => s.id === conversation.serverId)
+        const mutedUntil = srv?.timeouts?.[uid] ?? 0
+        if (mutedUntil > Date.now()) {
+          throw new Error('Geçici susturma süren devam ettiği için mesaj gönderemezsin.')
+        }
+      }
+
       const db = getDb()
       const payload: Record<string, unknown> = {
         authorId: uid,
@@ -373,7 +399,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         }).catch(() => {})
       }
     },
-    [uid],
+    [uid, isHeadAdmin],
   )
 
   const toggleReaction = useCallback(
@@ -438,6 +464,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         color: randomColor(),
         ownerId: uid,
         members: [uid],
+        bannedMembers: [],
+        bannedMeta: {},
+        timeouts: {},
         createdAt: serverTimestamp(),
       })
       const batch = writeBatch(db)
@@ -516,16 +545,21 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         throw new Error('Bu davet kodu geçersiz.')
       }
 
-      const alreadyMember = serversRef.current.some(
-        (s) => s.id === targetServerId && Array.isArray(s.members) && s.members.includes(uid),
-      )
+      const localServer = serversRef.current.find((s) => s.id === targetServerId)
+      if (localServer?.bannedMembers?.includes(uid)) {
+        throw new Error('Bu sunucudan yasaklandığın için katılamazsın.')
+      }
+
+      const alreadyMember = !!localServer && Array.isArray(localServer.members) && localServer.members.includes(uid)
 
       try {
         await updateDoc(doc(db, 'servers', targetServerId), { members: arrayUnion(uid) })
       } catch (err) {
         const c = (err as { code?: string }).code
         if (c === 'not-found') throw new Error('Davetin bağlı olduğu sunucu bulunamadı.')
-        if (c === 'permission-denied') throw new Error('Bu işlem için yetkin yok. Firestore kurallarını kontrol et.')
+        if (c === 'permission-denied') {
+          throw new Error('Bu sunucudan yasaklanmış olabilirsin veya katılım izni reddedildi.')
+        }
         throw err
       }
 
@@ -556,6 +590,82 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       setView({ kind: 'channel', serverId: targetServerId, channelId: null })
     },
     [uid, me.name, me.handle],
+  )
+
+  const leaveServer = useCallback(
+    async (serverId: string) => {
+      const server = serversRef.current.find((s) => s.id === serverId)
+      if (!server) throw new Error('Sunucu bulunamadı.')
+      if (server.ownerId === uid) {
+        throw new Error('Sunucu kurucusu kendi sunucusundan ayrılamaz. Önce kuruculuğu devret veya sunucuyu sil.')
+      }
+
+      if (voiceRef.current?.serverId === serverId) {
+        const current = voiceRef.current
+        setVoice(null)
+        if (!current.stealth) {
+          await updateDoc(doc(getDb(), 'servers', current.serverId, 'channels', current.channelId), {
+            voiceMembers: arrayRemove(uid),
+          }).catch(() => {})
+        }
+      }
+
+      const nextMemberRoles: Record<string, string[]> = { ...(server.memberRoles ?? {}) }
+      delete nextMemberRoles[uid]
+      const nextTimeouts: Record<string, number> = { ...(server.timeouts ?? {}) }
+      delete nextTimeouts[uid]
+      const nextMembers = server.members.filter((id) => id !== uid)
+      const nextMemberPerms = computeMemberPerms(nextMembers, server.roles ?? [], nextMemberRoles)
+
+      await updateDoc(doc(getDb(), 'servers', serverId), {
+        members: arrayRemove(uid),
+        memberRoles: nextMemberRoles,
+        memberPerms: nextMemberPerms,
+        timeouts: nextTimeouts,
+      })
+
+      await addDoc(collection(getDb(), 'auditLogs'), {
+        by: uid,
+        action: `${me.name} (@${me.handle}) sunucudan ayrıldı`,
+        target: server.name,
+        at: serverTimestamp(),
+      }).catch(() => {})
+
+      delete lastChannel.current[serverId]
+      setServers((prev) => prev.filter((s) => s.id !== serverId))
+      setView((prev) => (prev.kind === 'channel' && prev.serverId === serverId ? { kind: 'home' } : prev))
+      setSettings((prev) => (prev && typeof prev === 'object' && prev.serverId === serverId ? null : prev))
+    },
+    [uid, me.name, me.handle],
+  )
+
+  const transferOwnership = useCallback(
+    async (serverId: string, newOwnerId: string) => {
+      const server = serversRef.current.find((s) => s.id === serverId)
+      if (!server) throw new Error('Sunucu bulunamadı.')
+      if (server.ownerId !== uid && !isHeadAdmin) {
+        throw new Error('Kuruculuğu yalnızca mevcut sunucu kurucusu devredebilir.')
+      }
+      if (!newOwnerId || newOwnerId === server.ownerId) {
+        throw new Error('Geçerli yeni bir kurucu seç.')
+      }
+      if (!server.members.includes(newOwnerId)) {
+        throw new Error('Seçilen kullanıcı bu sunucunun üyesi değil.')
+      }
+
+      await updateDoc(doc(getDb(), 'servers', serverId), {
+        ownerId: newOwnerId,
+      })
+
+      const targetName = users[newOwnerId]?.name ?? newOwnerId
+      await addDoc(collection(getDb(), 'auditLogs'), {
+        by: uid,
+        action: `${me.name} (@${me.handle}), ${targetName} kullanıcısına kuruculuğu devretti`,
+        target: server.name,
+        at: serverTimestamp(),
+      }).catch(() => {})
+    },
+    [uid, me.name, me.handle, isHeadAdmin, users],
   )
 
   const createChannel = useCallback(async (serverId: string, name: string, type: Channel['type']) => {
@@ -712,11 +822,105 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       const nextMembers = server.members.filter((id) => id !== memberId)
       const nextMemberRoles: Record<string, string[]> = { ...(server.memberRoles ?? {}) }
       delete nextMemberRoles[memberId]
+      const nextTimeouts: Record<string, number> = { ...(server.timeouts ?? {}) }
+      delete nextTimeouts[memberId]
       const nextMemberPerms = computeMemberPerms(nextMembers, server.roles ?? [], nextMemberRoles)
       await updateDoc(doc(getDb(), 'servers', serverId), {
         members: nextMembers,
         memberRoles: nextMemberRoles,
         memberPerms: nextMemberPerms,
+        timeouts: nextTimeouts,
+      })
+    },
+    [uid],
+  )
+
+  const banMember = useCallback(
+    async (serverId: string, memberId: string, reason?: string) => {
+      const server = serversRef.current.find((s) => s.id === serverId)
+      if (!server) throw new Error('Sunucu bulunamadı.')
+      if (memberId === server.ownerId) throw new Error('Sunucu kurucusu yasaklanamaz.')
+      if (memberId === uid) throw new Error('Kendini yasaklayamazsın.')
+
+      const cleanReason = (reason ?? '').trim().slice(0, 140) || 'Sebep belirtilmedi'
+      const nextMembers = server.members.filter((id) => id !== memberId)
+      const nextBannedMembers = Array.from(new Set([...(server.bannedMembers ?? []), memberId]))
+      const nextBannedMeta: Record<string, ServerBanMeta> = {
+        ...(server.bannedMeta ?? {}),
+        [memberId]: {
+          reason: cleanReason,
+          by: uid,
+          at: Date.now(),
+        },
+      }
+      const nextMemberRoles: Record<string, string[]> = { ...(server.memberRoles ?? {}) }
+      delete nextMemberRoles[memberId]
+      const nextTimeouts: Record<string, number> = { ...(server.timeouts ?? {}) }
+      delete nextTimeouts[memberId]
+      const nextMemberPerms = computeMemberPerms(nextMembers, server.roles ?? [], nextMemberRoles)
+
+      await updateDoc(doc(getDb(), 'servers', serverId), {
+        members: nextMembers,
+        bannedMembers: nextBannedMembers,
+        bannedMeta: nextBannedMeta,
+        memberRoles: nextMemberRoles,
+        memberPerms: nextMemberPerms,
+        timeouts: nextTimeouts,
+      })
+
+      const targetName = users[memberId]?.name ?? memberId
+      const reasonSuffix = reason?.trim() ? ` — Sebep: ${reason.trim().slice(0, 120)}` : ''
+      await addDoc(collection(getDb(), 'auditLogs'), {
+        by: uid,
+        action: `${me.name} (@${me.handle}), ${targetName} kullanıcısını sunucudan yasakladı`,
+        target: `${server.name}${reasonSuffix}`,
+        at: serverTimestamp(),
+      }).catch(() => {})
+    },
+    [uid, me.name, me.handle, users],
+  )
+
+  const unbanMember = useCallback(
+    async (serverId: string, targetUid: string) => {
+      const server = serversRef.current.find((s) => s.id === serverId)
+      if (!server) throw new Error('Sunucu bulunamadı.')
+
+      const nextBannedMembers = (server.bannedMembers ?? []).filter((id) => id !== targetUid)
+      const nextBannedMeta: Record<string, ServerBanMeta> = { ...(server.bannedMeta ?? {}) }
+      delete nextBannedMeta[targetUid]
+
+      await updateDoc(doc(getDb(), 'servers', serverId), {
+        bannedMembers: nextBannedMembers,
+        bannedMeta: nextBannedMeta,
+      })
+
+      const targetName = users[targetUid]?.name ?? targetUid
+      await addDoc(collection(getDb(), 'auditLogs'), {
+        by: uid,
+        action: `${me.name} (@${me.handle}), ${targetName} kullanıcısının sunucu yasağını kaldırdı`,
+        target: server.name,
+        at: serverTimestamp(),
+      }).catch(() => {})
+    },
+    [uid, me.name, me.handle, users],
+  )
+
+  const setMemberTimeout = useCallback(
+    async (serverId: string, memberId: string, durationMs: number | null) => {
+      const server = serversRef.current.find((s) => s.id === serverId)
+      if (!server) throw new Error('Sunucu bulunamadı.')
+      if (memberId === server.ownerId) throw new Error('Sunucu kurucusu susturulamaz.')
+      if (memberId === uid) throw new Error('Kendini susturamazsın.')
+
+      const nextTimeouts: Record<string, number> = { ...(server.timeouts ?? {}) }
+      if (durationMs && durationMs > 0) {
+        nextTimeouts[memberId] = Date.now() + durationMs
+      } else {
+        delete nextTimeouts[memberId]
+      }
+
+      await updateDoc(doc(getDb(), 'servers', serverId), {
+        timeouts: nextTimeouts,
       })
     },
     [uid],
@@ -829,6 +1033,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       createServer,
       createInviteCode,
       joinServer,
+      leaveServer,
+      transferOwnership,
       updateServer,
       addServerEmoji,
       renameServerEmoji,
@@ -836,6 +1042,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       saveServerRoles,
       assignMemberRole,
       kickMember,
+      banMember,
+      unbanMember,
+      setMemberTimeout,
       deleteServer,
       createChannel,
       deleteChannel,
@@ -873,6 +1082,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       createServer,
       createInviteCode,
       joinServer,
+      leaveServer,
+      transferOwnership,
       updateServer,
       addServerEmoji,
       renameServerEmoji,
@@ -880,6 +1091,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       saveServerRoles,
       assignMemberRole,
       kickMember,
+      banMember,
+      unbanMember,
+      setMemberTimeout,
       deleteServer,
       createChannel,
       deleteChannel,

@@ -32,7 +32,7 @@ import {
 
 type UserRow = { id: string; name: string; handle: string; banned: boolean }
 type ServerRow = { id: string; name: string; members: number }
-type LogRow = { id: string; action: string; target: string; at: number }
+type LogRow = { id: string; action: string; reason?: string; target: string; at: number }
 
 const iconOptions: { value: HeadAdminBadgeIcon; label: string }[] = [
   { value: 'shield', label: 'Kalkan' },
@@ -69,7 +69,6 @@ async function wipeCollection(path: string) {
   if (n > 0) await batch.commit()
 }
 
-// Firestore alt koleksiyonları kendiliğinden silinmez; önce içlerini temizleyip sonra sunucu belgesini siliyoruz.
 async function wipeServer(serverId: string) {
   const db = getDb()
   const chans = await getDocs(collection(db, `servers/${serverId}/channels`))
@@ -129,7 +128,7 @@ export function HeadminPanel({ open, onClose }: { open: boolean; onClose: () => 
       if (!myId) return
       await addDoc(collection(getDb(), 'auditLogs'), {
         by: myId,
-        action: action.slice(0, 80),
+        action: action.slice(0, 180),
         target: target.slice(0, 120),
         at: serverTimestamp(),
       }).catch(() => {})
@@ -190,6 +189,7 @@ export function HeadminPanel({ open, onClose }: { open: boolean; onClose: () => 
         ls.docs.map((d) => ({
           id: d.id,
           action: String(d.data().action ?? ''),
+          reason: typeof d.data().reason === 'string' ? d.data().reason : undefined,
           target: String(d.data().target ?? ''),
           at: toMillis(d.data().at),
         })),
@@ -568,31 +568,37 @@ export function HeadminPanel({ open, onClose }: { open: boolean; onClose: () => 
             }
           >
             <ul className="flex flex-col gap-1.5 text-sm">
-              {logs.map((l) => (
-                <li
-                  key={l.id}
-                  className="group flex items-start justify-between gap-3 rounded-lg border border-border/60 bg-panel/50 px-3 py-2 hover:bg-accent/40"
-                >
-                  <p className="flex-1 whitespace-normal break-words leading-relaxed">
-                    <span className="text-muted-foreground">{fmt(l.at)} · </span>
-                    <span>{l.action}</span>
-                    {l.target && <span className="text-muted-foreground"> · {l.target}</span>}
-                  </p>
-                  <button
-                    type="button"
-                    disabled={busy === l.id || busy === 'clear-logs'}
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      void removeLog(l.id)
-                    }}
-                    aria-label="Kaydı sil"
-                    title="Kaydı sil"
-                    className="mt-0.5 shrink-0 cursor-pointer rounded p-1.5 text-muted-foreground opacity-70 hover:text-dnd hover:opacity-100 disabled:opacity-40"
+              {logs.map((l) => {
+                const hasReasonInAction = l.action.includes('(Sebep:')
+                return (
+                  <li
+                    key={l.id}
+                    className="group flex items-start justify-between gap-3 rounded-lg border border-border/60 bg-panel/50 px-3 py-2 hover:bg-accent/40"
                   >
-                    <Trash2 className="pointer-events-none size-3.5" aria-hidden="true" />
-                  </button>
-                </li>
-              ))}
+                    <p className="flex-1 whitespace-normal break-words leading-relaxed">
+                      <span className="text-muted-foreground">{fmt(l.at)} · </span>
+                      <span>{l.action}</span>
+                      {l.reason && !hasReasonInAction && (
+                        <span className="text-muted-foreground"> (Sebep: {l.reason})</span>
+                      )}
+                      {l.target && <span className="text-muted-foreground"> · {l.target}</span>}
+                    </p>
+                    <button
+                      type="button"
+                      disabled={busy === l.id || busy === 'clear-logs'}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        void removeLog(l.id)
+                      }}
+                      aria-label="Kaydı sil"
+                      title="Kaydı sil"
+                      className="mt-0.5 shrink-0 cursor-pointer rounded p-1.5 text-muted-foreground opacity-70 hover:text-dnd hover:opacity-100 disabled:opacity-40"
+                    >
+                      <Trash2 className="pointer-events-none size-3.5" aria-hidden="true" />
+                    </button>
+                  </li>
+                )
+              })}
               {logs.length === 0 && !loading && <li className="text-muted-foreground">Henüz kayıt yok.</li>}
             </ul>
           </Section>

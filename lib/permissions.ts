@@ -40,9 +40,20 @@ export const PERMISSION_LIST: { id: Permission; label: string; description: stri
     description: 'Diğer üyelerin kanallardaki mesajlarını silebilir.',
   },
   {
+    id: 'moderate_members',
+    label: 'Üyeleri Sustur',
+    description: 'Üyelere geçici mesaj gönderme kısıtlaması (zaman aşımı) uygulayabilir veya kaldırabilir.',
+  },
+  {
     id: 'kick_members',
     label: 'Üyeleri At',
     description: 'Üyeleri sunucudan çıkarabilir.',
+  },
+  {
+    id: 'ban_members',
+    label: 'Üyeleri Yasakla',
+    description: 'Üyeleri sunucudan yasaklayabilir, yasaklananlar listesini görebilir ve yasağı kaldırabilir.',
+    dangerous: true,
   },
 ]
 
@@ -68,7 +79,7 @@ export const ROLE_PRESETS: {
     color: '#22c55e',
     hoist: true,
     position: 2,
-    permissions: ['manage_messages', 'kick_members', 'manage_channels'],
+    permissions: ['manage_messages', 'moderate_members', 'kick_members', 'ban_members', 'manage_channels'],
   },
   {
     label: 'VIP',
@@ -122,7 +133,7 @@ export function hasPermission(
   })
 }
 
-export type ServerSettingsTabId = 'overview' | 'roles' | 'emojis' | 'channels' | 'members'
+export type ServerSettingsTabId = 'overview' | 'roles' | 'emojis' | 'channels' | 'members' | 'bans'
 
 export function getAccessibleServerTabs(
   server: Server | undefined,
@@ -146,9 +157,14 @@ export function getAccessibleServerTabs(
   }
   if (
     hasPermission(server, uid, 'manage_roles', isHeadAdmin) ||
-    hasPermission(server, uid, 'kick_members', isHeadAdmin)
+    hasPermission(server, uid, 'moderate_members', isHeadAdmin) ||
+    hasPermission(server, uid, 'kick_members', isHeadAdmin) ||
+    hasPermission(server, uid, 'ban_members', isHeadAdmin)
   ) {
     tabs.push('members')
+  }
+  if (hasPermission(server, uid, 'ban_members', isHeadAdmin)) {
+    tabs.push('bans')
   }
 
   return tabs
