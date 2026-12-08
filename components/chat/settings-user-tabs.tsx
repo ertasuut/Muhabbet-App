@@ -9,6 +9,7 @@ import { authErrorMessage, useAuth } from '@/components/auth/auth-provider'
 import { useChat } from './store'
 import { UserAvatar } from './user-avatar'
 import { ImageUploadOverlay } from './image-upload-overlay'
+import { HeadAdminBadge } from './head-admin-badge'
 import { ColorSwatches, SectionTitle, SettingRow, SettingsCard, ToggleSwitch, UnsavedChangesBar } from './settings-controls'
 
 const STATUS_OPTIONS: Status[] = ['online', 'idle', 'dnd', 'offline']
@@ -90,7 +91,10 @@ export function AccountTab() {
           </div>
 
           <div className="mb-5">
-            <p className="text-lg font-bold">{name || me.name}</p>
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-lg font-bold">{name || me.name}</p>
+              {me.isHeadAdmin && <HeadAdminBadge />}
+            </div>
             <p className="text-sm text-muted-foreground">@{handle || me.handle}</p>
           </div>
 
@@ -253,7 +257,10 @@ export function ProfileTab() {
               <div className="-mt-8 mb-3 inline-block rounded-full bg-panel p-1">
                 <UserAvatar user={{ ...me, color, activity: activity.trim() || undefined }} size="lg" ringClass="ring-panel" />
               </div>
-              <p className="truncate font-bold">{me.name}</p>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <p className="truncate font-bold">{me.name}</p>
+                {me.isHeadAdmin && <HeadAdminBadge />}
+              </div>
               <p className="truncate text-xs text-muted-foreground">@{me.handle}</p>
               <div className="mt-3 rounded-lg border border-border bg-card px-3 py-2">
                 <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Durum</p>

@@ -1,21 +1,22 @@
 'use client'
 
-import { useEffect, useState } from 'react'
-import { ArrowDown, ArrowUp, Check, Copy, Crown, Hash, Plus, Shield, Trash2, UserMinus, Volume2 } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { ArrowDown, ArrowUp, Check, Copy, Crown, Hash, Pencil, Plus, Shield, SmilePlus, Trash2, Upload, UserMinus, Volume2, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { prepareImageDataUrl } from '@/lib/image-data'
-import { AVATAR_COLORS, initials, statusLabel, type Permission, type Role, type Server } from '@/lib/types'
-import { PERMISSION_LIST, ROLE_PRESETS, getMemberRoles, getTopRole, hasPermission, sortRoles } from '@/lib/permissions'
+import { AVATAR_COLORS, initials, normalizeEmojiName, statusLabel, type Permission, type Role, type Server, type ServerEmoji } from '@/lib/types'
+import { PERMISSION_LIST, ROLE_PRESETS, getMemberRoles, getTopRole, hasPermission, isServerAdmin, sortRoles } from '@/lib/permissions'
 import { authErrorMessage } from '@/components/auth/auth-provider'
-import { useChat, useUsers } from './store'
+import { useChat, useServerEmojis, useUsers } from './store'
 import { UserAvatar } from './user-avatar'
+import { HeadAdminBadge } from './head-admin-badge'
 import { ImageUploadOverlay } from './image-upload-overlay'
 import { ColorSwatches, SectionTitle, SettingRow, SettingsCard, ToggleSwitch, UnsavedChangesBar } from './settings-controls'
 
 export function ServerOverviewTab({ server }: { server: Server }) {
   const { me, updateServer, deleteServer } = useChat()
-  const isOwner = server.ownerId === me.id
-  const canManageServer = hasPermission(server, me.id, 'manage_server')
+  const canDeleteServer = server.ownerId === me.id || !!me.isHeadAdmin
+  const canManageServer = hasPermission(server, me.id, 'manage_server', me.isHeadAdmin)
   const [name, setName] = useState(server.name)
   const [color, setColor] = useState(server.color)
   const [saving, setSaving] = useState(false)
@@ -159,7 +160,7 @@ export function ServerOverviewTab({ server }: { server: Server }) {
         </div>
       </SettingsCard>
 
-      {isOwner && (
+      {canDeleteServer && (
         <SettingsCard className="mt-5 border-dnd/30">
           <p className="text-sm font-bold text-dnd">Tehlikeli Bölge — Sunucuyu Sil</p>
           <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
@@ -207,10 +208,10 @@ export function ServerOverviewTab({ server }: { server: Server }) {
 
 export function ServerRolesTab({ server }: { server: Server }) {
   const { me, saveServerRoles } = useChat()
-  const canManageRoles = hasPermission(server, me.id, 'manage_roles')
+  const canManageRoles = hasPermission(server, me.id, 'manage_roles', me.isHeadAdmin)
   // Rol rozeti (ikon) yükleme/değiştirme/silme yalnızca sunucu kurucusuna ve "Yönetici" (administrator)
   // yetkisine sahip kişilere açıktır; manage_roles yetkisi tek başına bunun için yeterli değildir.
-  const canEditRoleIcon = server.ownerId === me.id || getMemberRoles(server, me.id).some((r) => r.permissions.includes('administrator'))
+  const canEditRoleIcon = isServerAdmin(server, me.id, me.isHeadAdmin)
   const serverRoles = sortRoles(server.roles ?? [])
   const [draftRoles, setDraftRoles] = useState<Role[]>(serverRoles)
   const [selectedId, setSelectedId] = useState<string | null>(serverRoles[0]?.id ?? null)
@@ -519,7 +520,7 @@ export function ServerRolesTab({ server }: { server: Server }) {
 
 export function ServerChannelsTab({ server }: { server: Server }) {
   const { me, view, channels, createChannel, deleteChannel } = useChat()
-  const canManageChannels = hasPermission(server, me.id, 'manage_channels')
+  const canManageChannels = hasPermission(server, me.id, 'manage_channels', me.isHeadAdmin)
   const viewingThisServer = view.kind === 'channel' && view.serverId === server.id
   const [name, setName] = useState('')
   const [type, setType] = useState<'text' | 'voice'>('text')
@@ -633,8 +634,8 @@ export function ServerMembersTab({ server }: { server: Server }) {
   const users = useUsers(server.members)
   const members = server.members.map((id) => users[id]).filter(Boolean)
   const allRoles = sortRoles(server.roles ?? [])
-  const canManageRoles = hasPermission(server, me.id, 'manage_roles')
-  const canKick = hasPermission(server, me.id, 'kick_members')
+  const canManageRoles = hasPermission(server, me.id, 'manage_roles', me.isHeadAdmin)
+  const canKick = hasPermission(server, me.id, 'kick_members', me.isHeadAdmin)
   const [editingUid, setEditingUid] = useState<string | null>(null)
   const [busyUid, setBusyUid] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -691,8 +692,9 @@ export function ServerMembersTab({ server }: { server: Server }) {
                 <div className="flex flex-wrap items-center gap-3">
                   <UserAvatar user={u} size="sm" ringClass="ring-card" />
                   <div className="min-w-0 flex-1">
-                    <p className="flex items-center gap-1.5 truncate text-sm font-semibold">
+                    <p className="flex flex-wrap items-center gap-1.5 truncate text-sm font-semibold">
                       <span style={{ color: topRole?.color }}>{u.name}</span>
+                      {u.isHeadAdmin && <HeadAdminBadge compact />}
                       {isOwner && <Crown className="size-3.5 shrink-0 text-idle" aria-label="Sunucu kurucusu" />}
                     </p>
                     <p className="truncate text-xs text-muted-foreground">
@@ -776,6 +778,306 @@ export function ServerMembersTab({ server }: { server: Server }) {
             )
           })}
         </ul>
+      </SettingsCard>
+    </div>
+  )
+}
+
+function EmojiRow({
+  emoji,
+  canManage,
+  onRename,
+  onDelete,
+}: {
+  emoji: ServerEmoji
+  canManage: boolean
+  onRename: (emojiId: string, name: string) => Promise<void>
+  onDelete: (emojiId: string) => Promise<void>
+}) {
+  const [editing, setEditing] = useState(false)
+  const [draftName, setDraftName] = useState(emoji.name)
+  const [busy, setBusy] = useState(false)
+  const [rowError, setRowError] = useState<string | null>(null)
+
+  useEffect(() => {
+    setDraftName(emoji.name)
+  }, [emoji.name])
+
+  const saveRename = async () => {
+    const clean = normalizeEmojiName(draftName)
+    if (clean.length < 2) {
+      setRowError('Emoji adı en az 2 karakter olmalı.')
+      return
+    }
+    if (clean === emoji.name) {
+      setEditing(false)
+      return
+    }
+    setBusy(true)
+    setRowError(null)
+    try {
+      await onRename(emoji.id, clean)
+      setEditing(false)
+    } catch (err) {
+      setRowError(authErrorMessage(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const remove = async () => {
+    setBusy(true)
+    setRowError(null)
+    try {
+      await onDelete(emoji.id)
+    } catch (err) {
+      setRowError(authErrorMessage(err))
+      setBusy(false)
+    }
+  }
+
+  return (
+    <li className="py-2.5 first:pt-0 last:pb-0">
+      <div className="flex items-center gap-3">
+        <span className="flex size-10 shrink-0 items-center justify-center rounded-lg border border-border bg-panel p-1">
+          <img src={emoji.imageUrl} alt={emoji.name} className="size-8 object-contain" />
+        </span>
+
+        <div className="min-w-0 flex-1">
+          {editing ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                void saveRename()
+              }}
+              className="flex flex-wrap items-center gap-2"
+            >
+              <input
+                value={draftName}
+                maxLength={32}
+                onChange={(e) => setDraftName(e.target.value)}
+                aria-label="Emoji adı"
+                className="min-w-36 flex-1 rounded-md border border-border bg-input px-2.5 py-1 text-sm outline-none focus:border-primary"
+                autoFocus
+              />
+              <button
+                type="submit"
+                disabled={busy}
+                aria-label="Kaydet"
+                className="inline-flex items-center gap-1 rounded-md bg-online px-2.5 py-1 text-xs font-semibold text-background disabled:opacity-50"
+              >
+                <Check className="size-3.5" aria-hidden="true" />
+                Kaydet
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  setDraftName(emoji.name)
+                  setRowError(null)
+                  setEditing(false)
+                }}
+                aria-label="İptal"
+                className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:text-foreground"
+              >
+                <X className="size-3.5" aria-hidden="true" />
+              </button>
+            </form>
+          ) : (
+            <p className="truncate font-mono text-sm font-semibold">:{emoji.name}:</p>
+          )}
+        </div>
+
+        {canManage && !editing && (
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setEditing(true)}
+              aria-label={`${emoji.name} emojisini adlandır`}
+              title="Adlandır"
+              className="rounded-md p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
+            >
+              <Pencil className="size-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void remove()}
+              aria-label={`${emoji.name} emojisini sil`}
+              title="Sil"
+              className="rounded-md p-1.5 text-muted-foreground hover:bg-dnd/15 hover:text-dnd disabled:opacity-40"
+            >
+              <Trash2 className="size-4" aria-hidden="true" />
+            </button>
+          </div>
+        )}
+      </div>
+      {rowError && (
+        <p role="alert" className="mt-1.5 text-xs text-dnd">
+          {rowError}
+        </p>
+      )}
+    </li>
+  )
+}
+
+export function ServerEmojisTab({ server }: { server: Server }) {
+  const { me, addServerEmoji, renameServerEmoji, deleteServerEmoji } = useChat()
+  const emojis = useServerEmojis(server.id)
+  const canManageEmojis = isServerAdmin(server, me.id, me.isHeadAdmin)
+
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  const [selectedFile, setSelectedFile] = useState<File | null>(null)
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null)
+  const [emojiName, setEmojiName] = useState('')
+  const [uploading, setUploading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!selectedFile) {
+      setPreviewUrl(null)
+      return
+    }
+    const objectUrl = URL.createObjectURL(selectedFile)
+    setPreviewUrl(objectUrl)
+    return () => URL.revokeObjectURL(objectUrl)
+  }, [selectedFile])
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    setError(null)
+    setSelectedFile(file)
+    const baseName = file.name.replace(/\.[^.]+$/, '')
+    const suggested = normalizeEmojiName(baseName)
+    if (!emojiName.trim() && suggested) {
+      setEmojiName(suggested)
+    }
+  }
+
+  const handleAdd = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!selectedFile) {
+      setError('Önce bir emoji görseli seçmelisin.')
+      return
+    }
+    const clean = normalizeEmojiName(emojiName)
+    if (clean.length < 2) {
+      setError('Emoji adı en az 2 karakter olmalı.')
+      return
+    }
+    setUploading(true)
+    setError(null)
+    try {
+      await addServerEmoji(server.id, clean, selectedFile)
+      setSelectedFile(null)
+      setEmojiName('')
+    } catch (err) {
+      setError(authErrorMessage(err))
+    } finally {
+      setUploading(false)
+    }
+  }
+
+  return (
+    <div>
+      <SectionTitle
+        title={`Özel Emojiler — ${emojis.length}`}
+        description={
+          canManageEmojis
+            ? 'Sunucuya sınırsız sayıda özel emoji yükle, adlandır veya kaldır. Yalnızca sunucu kurucusu ve yöneticiler düzenleyebilir.'
+            : 'Bu sunucudaki özel emojileri görüntülüyorsun. Yalnızca sunucu kurucusu ve yöneticiler emoji ekleyip düzenleyebilir.'
+        }
+      />
+
+      {canManageEmojis && (
+        <SettingsCard className="mb-5">
+          <form onSubmit={handleAdd} className="flex flex-col gap-4">
+            <div className="flex flex-col gap-4 sm:flex-row sm:items-end">
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="flex size-16 shrink-0 items-center justify-center overflow-hidden rounded-xl border-2 border-dashed border-border bg-panel text-muted-foreground transition-colors hover:border-primary hover:text-foreground"
+                  aria-label="Emoji görseli seç"
+                >
+                  {previewUrl ? (
+                    <img src={previewUrl} alt="" className="size-12 object-contain" />
+                  ) : (
+                    <Upload className="size-5" aria-hidden="true" />
+                  )}
+                </button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handleFileChange}
+                  className="sr-only"
+                />
+                <div className="text-xs text-muted-foreground">
+                  <p className="font-semibold text-foreground">{selectedFile ? selectedFile.name : 'Görsel Seç'}</p>
+                  <p>PNG, WEBP, JPG veya GIF</p>
+                </div>
+              </div>
+
+              <div className="flex-1">
+                <label htmlFor="new-emoji-name" className="block text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                  Emoji Adı
+                </label>
+                <input
+                  id="new-emoji-name"
+                  value={emojiName}
+                  maxLength={32}
+                  onChange={(e) => setEmojiName(e.target.value)}
+                  placeholder="ör. cay_keyfi"
+                  className="mt-1.5 w-full rounded-lg border border-border bg-input px-3 py-2 text-sm outline-none focus:border-primary"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={uploading || !selectedFile || normalizeEmojiName(emojiName).length < 2}
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground disabled:opacity-40"
+              >
+                <Plus className="size-4" aria-hidden="true" />
+                {uploading ? 'Yükleniyor...' : 'Emoji Ekle'}
+              </button>
+            </div>
+            {error && (
+              <p role="alert" className="text-xs text-dnd">
+                {error}
+              </p>
+            )}
+          </form>
+        </SettingsCard>
+      )}
+
+      <SettingsCard>
+        {emojis.length === 0 ? (
+          <div className="py-8 text-center">
+            <SmilePlus className="mx-auto size-10 text-muted-foreground" aria-hidden="true" />
+            <p className="mt-3 font-semibold">Henüz özel emoji eklenmemiş</p>
+            <p className="mt-1 text-sm text-muted-foreground">
+              {canManageEmojis
+                ? 'Yukarıdan görsel seçip ad vererek sunucuna ilk özel emojini ekleyebilirsin.'
+                : 'Sunucu kurucusu veya yöneticiler henüz özel emoji eklememiş.'}
+            </p>
+          </div>
+        ) : (
+          <ul className="divide-y divide-border">
+            {emojis.map((emoji) => (
+              <EmojiRow
+                key={emoji.id}
+                emoji={emoji}
+                canManage={canManageEmojis}
+                onRename={(id, nextName) => renameServerEmoji(server.id, id, nextName)}
+                onDelete={(id) => deleteServerEmoji(server.id, id)}
+              />
+            ))}
+          </ul>
+        )}
       </SettingsCard>
     </div>
   )

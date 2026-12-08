@@ -104,12 +104,61 @@ service cloud.firestore {
     }
     function validMessage() {
       let d = request.resource.data;
-      return d.keys().hasOnly(['authorId', 'content', 'ts'])
+      return d.keys().hasOnly(['authorId', 'content', 'ts', 'replyTo'])
         && d.authorId == request.auth.uid
         && d.content is string
         && d.content.size() > 0
         && d.content.size() <= 2000
-        && d.ts == request.time;
+        && d.ts == request.time
+        && (!('replyTo' in d) || (
+          d.replyTo is map
+          && d.replyTo.keys().hasOnly(['id', 'authorId', 'content'])
+          && d.replyTo.id is string
+          && d.replyTo.id.size() > 0
+          && d.replyTo.id.size() <= 128
+          && d.replyTo.authorId is string
+          && d.replyTo.authorId.size() > 0
+          && d.replyTo.authorId.size() <= 128
+          && d.replyTo.content is string
+          && d.replyTo.content.size() <= 140
+        ));
+    }
+    function validReactionItem(list, idx) {
+      return list.size() <= idx
+        || (list[idx] is string && list[idx].size() > 0 && list[idx].size() <= 128);
+    }
+    function validReactionUpdate() {
+      let prev = resource.data.get('userReactions', {});
+      let next = request.resource.data.get('userReactions', {});
+      let mine = next.get(request.auth.uid, []);
+      return changed().hasOnly(['userReactions'])
+        && prev is map
+        && next is map
+        && next.diff(prev).affectedKeys().hasOnly([request.auth.uid])
+        && mine is list
+        && mine.size() <= 20
+        && validReactionItem(mine, 0) && validReactionItem(mine, 1)
+        && validReactionItem(mine, 2) && validReactionItem(mine, 3)
+        && validReactionItem(mine, 4) && validReactionItem(mine, 5)
+        && validReactionItem(mine, 6) && validReactionItem(mine, 7)
+        && validReactionItem(mine, 8) && validReactionItem(mine, 9)
+        && validReactionItem(mine, 10) && validReactionItem(mine, 11)
+        && validReactionItem(mine, 12) && validReactionItem(mine, 13)
+        && validReactionItem(mine, 14) && validReactionItem(mine, 15)
+        && validReactionItem(mine, 16) && validReactionItem(mine, 17)
+        && validReactionItem(mine, 18) && validReactionItem(mine, 19);
+    }
+    function validEmojiDoc() {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['name', 'imageUrl', 'createdBy', 'createdAt'])
+        && d.name is string
+        && d.name.size() >= 2
+        && d.name.size() <= 32
+        && d.imageUrl is string
+        && d.imageUrl.size() > 0
+        && d.imageUrl.size() < 250000
+        && d.createdBy is string
+        && d.createdAt is timestamp;
     }
     // Profil fotoğrafı/banner'ı, sunucu simgesi/banner'ı ve rol rozeti Cloud Storage yerine küçültülmüş
     // bir data URL (base64) olarak doğrudan belgeye gömülür (bkz. lib/image-data.ts); bu yüzden string
@@ -119,7 +168,8 @@ service cloud.firestore {
     }
 
     match /admins/{adminId} {
-      allow get: if signedIn() && request.auth.uid == adminId;
+      // Oturum açmış kullanıcılar profil ve üye listelerinde Headmin rozetini gösterebilmek için tekil okuma yapabilir.
+      allow get: if signedIn();
       allow list, write: if false;
     }
 
@@ -249,6 +299,7 @@ service cloud.firestore {
         match /messages/{mid} {
           allow read: if canReadServer(sid);
           allow create: if isServerMember(sid) && validMessage();
+          allow update: if (isServerMember(sid) || isHead()) && validReactionUpdate();
           allow delete: if signedIn() && (resource.data.authorId == request.auth.uid || hasServerPerm(sid, 'manage_messages'));
         }
 
@@ -266,6 +317,18 @@ service cloud.firestore {
           allow delete: if signedIn()
             && (resource.data.to == request.auth.uid || resource.data.from == request.auth.uid || isHead());
         }
+      }
+
+      match /emojis/{emojiId} {
+        allow read: if canReadServer(sid);
+        allow create: if (isHead() || (notBanned() && isAdminDoc(serverDoc(sid).data)))
+          && validEmojiDoc()
+          && request.resource.data.createdBy == request.auth.uid
+          && request.resource.data.createdAt == request.time;
+        allow update: if (isHead() || (notBanned() && isAdminDoc(serverDoc(sid).data)))
+          && validEmojiDoc()
+          && changed().hasOnly(['name']);
+        allow delete: if isHead() || (notBanned() && isAdminDoc(serverDoc(sid).data));
       }
     }
 
@@ -301,6 +364,7 @@ service cloud.firestore {
       match /messages/{mid} {
         allow read: if isDmMember(dmId);
         allow create: if isDmMember(dmId) && validMessage();
+        allow update: if isDmMember(dmId) && validReactionUpdate();
         allow delete: if signedIn() && resource.data.authorId == request.auth.uid;
       }
     }

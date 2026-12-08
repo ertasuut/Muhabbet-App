@@ -44,6 +44,32 @@ export type Role = {
   position: number
 }
 
+export type ServerEmoji = {
+  id: string
+  name: string
+  imageUrl: string
+  createdBy: string
+  createdAt: number
+}
+
+export const CUSTOM_EMOJI_PREFIX = 'custom:'
+
+export function toCustomEmojiKey(emojiId: string): string {
+  return `${CUSTOM_EMOJI_PREFIX}${emojiId}`
+}
+
+export function getCustomEmojiId(key: string): string | null {
+  return key.startsWith(CUSTOM_EMOJI_PREFIX) ? key.slice(CUSTOM_EMOJI_PREFIX.length) : null
+}
+
+export function normalizeEmojiName(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^:+|:+$/g, '')
+    .replace(/\s+/g, '_')
+    .slice(0, 32)
+}
+
 export type Server = {
   id: string
   name: string

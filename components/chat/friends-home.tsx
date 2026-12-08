@@ -7,6 +7,7 @@ import { statusLabel } from '@/lib/types'
 import { dmPartner, useChat, useUsers } from './store'
 import { UserAvatar } from './user-avatar'
 import { FormDialog } from './form-dialog'
+import { HeadAdminBadge } from './head-admin-badge'
 
 const tabs = [
   { id: 'online', label: 'Çevrimiçi' },
@@ -73,8 +74,10 @@ export function FriendsHome() {
                 <li key={dm.id} className="flex items-center gap-3 border-t border-border py-3 first:border-t-0">
                   <UserAvatar user={user} ringClass="ring-background" />
                   <div className="min-w-0 flex-1">
-                    <p className="truncate font-semibold">
-                      {user.name} <span className="text-sm font-normal text-muted-foreground">@{user.handle}</span>
+                    <p className="flex flex-wrap items-center gap-1.5 truncate font-semibold">
+                      <span className="truncate">{user.name}</span>
+                      {user.isHeadAdmin && <HeadAdminBadge compact />}
+                      <span className="text-sm font-normal text-muted-foreground">@{user.handle}</span>
                     </p>
                     <p className="truncate text-sm text-muted-foreground">{user.activity ?? statusLabel[user.status]}</p>
                   </div>

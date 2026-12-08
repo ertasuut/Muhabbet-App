@@ -95,6 +95,17 @@ export function getTopRole(server: Server | undefined, uid: string): Role | unde
   return getMemberRoles(server, uid)[0]
 }
 
+export function isServerAdmin(
+  server: Server | undefined,
+  uid: string,
+  isHeadAdmin = false,
+): boolean {
+  if (isHeadAdmin) return true
+  if (!server) return false
+  if (server.ownerId === uid) return true
+  return getMemberRoles(server, uid).some((r) => (r.permissions ?? []).includes('administrator'))
+}
+
 export function hasPermission(
   server: Server | undefined,
   uid: string,

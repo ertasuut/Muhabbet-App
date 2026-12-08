@@ -4,6 +4,7 @@ import type { Server, UserProfile } from '@/lib/types'
 import { getTopRole, sortRoles } from '@/lib/permissions'
 import { useUsers } from './store'
 import { UserAvatar } from './user-avatar'
+import { HeadAdminBadge } from './head-admin-badge'
 
 function Group({ title, members, server }: { title: string; members: UserProfile[]; server: Server }) {
   if (members.length === 0) return null
@@ -22,13 +23,14 @@ function Group({ title, members, server }: { title: string; members: UserProfile
             >
               <UserAvatar user={u} size="sm" />
               <span className="min-w-0 flex-1">
-                <span className="flex items-center gap-1.5">
+                <span className="flex flex-wrap items-center gap-1.5">
                   <span
                     className="truncate text-sm font-medium"
                     style={{ color: u.status === 'offline' ? undefined : topRole?.color ?? u.color }}
                   >
                     {u.name}
                   </span>
+                  {u.isHeadAdmin && <HeadAdminBadge compact />}
                   {topRole && (
                     <span
                       className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none"

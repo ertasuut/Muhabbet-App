@@ -25,6 +25,7 @@ import { useAuth } from '@/components/auth/auth-provider'
 import { dmPartner, useChat, useUsers } from './store'
 import { UserAvatar } from './user-avatar'
 import { FormDialog } from './form-dialog'
+import { HeadAdminBadge } from './head-admin-badge'
 
 function ServerMenu({ serverId }: { serverId: string }) {
   const { servers, me, createChannel, openSettings } = useChat()
@@ -33,7 +34,7 @@ function ServerMenu({ serverId }: { serverId: string }) {
   const [copied, setCopied] = useState(false)
   const [dialog, setDialog] = useState(false)
   if (!server) return <header className="h-12 shrink-0 border-b border-border" />
-  const canManageChannels = hasPermission(server, me.id, 'manage_channels')
+  const canManageChannels = hasPermission(server, me.id, 'manage_channels', me.isHeadAdmin)
 
   return (
     <div className="relative">
@@ -340,7 +341,10 @@ function UserPanel() {
         >
           <UserAvatar user={me} size="sm" ringClass="ring-panel" />
           <span className="min-w-0 flex-1">
-            <span className="block truncate text-sm font-semibold leading-tight">{me.name}</span>
+            <span className="flex items-center gap-1">
+              <span className="truncate text-sm font-semibold leading-tight">{me.name}</span>
+              {me.isHeadAdmin && <HeadAdminBadge compact />}
+            </span>
             <span className="block truncate text-xs text-muted-foreground">@{me.handle}</span>
           </span>
         </button>

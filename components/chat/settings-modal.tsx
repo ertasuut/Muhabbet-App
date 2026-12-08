@@ -10,6 +10,7 @@ import {
   Palette,
   Settings,
   Shield,
+  SmilePlus,
   Sparkles,
   User,
   Users,
@@ -28,13 +29,14 @@ import {
 } from './settings-user-tabs'
 import {
   ServerChannelsTab,
+  ServerEmojisTab,
   ServerMembersTab,
   ServerOverviewTab,
   ServerRolesTab,
 } from './settings-server-tabs'
 
 type UserTabId = 'account' | 'profile' | 'voice' | 'appearance' | 'notifications' | 'keybinds'
-type ServerTabId = 'overview' | 'roles' | 'channels' | 'members'
+type ServerTabId = 'overview' | 'roles' | 'emojis' | 'channels' | 'members'
 
 type NavItem<T extends string> = {
   id: T
@@ -55,6 +57,7 @@ const USER_ITEMS: NavItem<UserTabId>[] = [
 const SERVER_ITEMS: NavItem<ServerTabId>[] = [
   { id: 'overview', label: 'Genel Bakış', icon: Settings, section: 'Sunucu Ayarları' },
   { id: 'roles', label: 'Roller', icon: Shield, section: 'Sunucu Ayarları' },
+  { id: 'emojis', label: 'Emojiler', icon: SmilePlus, section: 'Sunucu Ayarları' },
   { id: 'channels', label: 'Kanallar', icon: Hash, section: 'Sunucu Ayarları' },
   { id: 'members', label: 'Üyeler', icon: Users, section: 'Sunucu Ayarları' },
 ]
@@ -259,6 +262,7 @@ export function SettingsModal() {
                 <>
                   {serverTab === 'overview' && <ServerOverviewTab server={server} />}
                   {serverTab === 'roles' && <ServerRolesTab server={server} />}
+                  {serverTab === 'emojis' && <ServerEmojisTab server={server} />}
                   {serverTab === 'channels' && <ServerChannelsTab server={server} />}
                   {serverTab === 'members' && <ServerMembersTab server={server} />}
                 </>

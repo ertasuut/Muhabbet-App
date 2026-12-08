@@ -2,17 +2,21 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
+  FieldPath,
   addDoc,
   arrayRemove,
   arrayUnion,
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
+  getDocs,
   limitToLast,
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -21,10 +25,12 @@ import {
 } from 'firebase/firestore'
 import { getDb } from '@/lib/firebase'
 import { playCueSound, useUserSettings } from '@/lib/settings'
+import { prepareImageDataUrl } from '@/lib/image-data'
 import { computeMemberPerms } from '@/lib/permissions'
 import { useAuth } from '@/components/auth/auth-provider'
 import {
   initials,
+  normalizeEmojiName,
   randomColor,
   toMillis,
   toProfile,
@@ -34,6 +40,7 @@ import {
   type MessageReplyRef,
   type Role,
   type Server,
+  type ServerEmoji,
   type UserProfile,
 } from '@/lib/types'
 
@@ -77,6 +84,9 @@ type ChatContextValue = {
   createServer: (name: string) => Promise<void>
   joinServer: (code: string) => Promise<void>
   updateServer: (serverId: string, data: { name?: string; color?: string; iconUrl?: string; bannerUrl?: string }) => Promise<void>
+  addServerEmoji: (serverId: string, name: string, file: File) => Promise<void>
+  renameServerEmoji: (serverId: string, emojiId: string, name: string) => Promise<void>
+  deleteServerEmoji: (serverId: string, emojiId: string) => Promise<void>
   saveServerRoles: (serverId: string, roles: Role[], memberRoles: Record<string, string[]>) => Promise<void>
   assignMemberRole: (serverId: string, memberId: string, roleId: string) => Promise<void>
   kickMember: (serverId: string, memberId: string) => Promise<void>
@@ -148,25 +158,32 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
   const lastChannel = useRef<Record<string, string>>({})
   const userSubs = useRef(new Map<string, () => void>())
+  const headAdminCache = useRef<Record<string, boolean>>({})
+  const reactionQueues = useRef(new Map<string, Promise<void>>())
   const voiceRef = useRef<VoiceState>(null)
   voiceRef.current = voice
   const serversRef = useRef<Server[]>([])
   serversRef.current = servers
 
+  const isHeadAdmin = !!me.isHeadAdmin
+
   useEffect(() => {
-    const q = query(collection(getDb(), 'servers'), where('members', 'array-contains', uid))
+    const q = isHeadAdmin
+      ? collection(getDb(), 'servers')
+      : query(collection(getDb(), 'servers'), where('members', 'array-contains', uid))
     return onSnapshot(q, (snap) => {
-      const memberServers = snap.docs
+      const fetched = snap.docs
         .map((d) => parseServerDoc(d.id, d.data() as Record<string, unknown>))
         .sort((a, b) => a.createdAt - b.createdAt)
 
       setServers((prev) => {
-        const extra = prev.filter((s) => !s.members.includes(uid) && !memberServers.some((m) => m.id === s.id))
-        return [...memberServers, ...extra].sort((a, b) => a.createdAt - b.createdAt)
+        if (isHeadAdmin) return fetched
+        const extra = prev.filter((s) => !s.members.includes(uid) && !fetched.some((m) => m.id === s.id))
+        return [...fetched, ...extra].sort((a, b) => a.createdAt - b.createdAt)
       })
       setServersLoaded(true)
     })
-  }, [uid])
+  }, [uid, isHeadAdmin])
 
   useEffect(() => {
     const q = query(collection(getDb(), 'dms'), where('members', 'array-contains', uid))
@@ -229,14 +246,28 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   }, [view, channels, channelState.serverId])
 
   const ensureUsers = useCallback((ids: string[]) => {
+    const db = getDb()
     for (const id of ids) {
       if (!id || userSubs.current.has(id)) continue
       userSubs.current.set(
         id,
-        onSnapshot(doc(getDb(), 'users', id), (snap) => {
-          if (snap.exists()) setUsers((prev) => ({ ...prev, [id]: toProfile(snap.id, snap.data()) }))
+        onSnapshot(doc(db, 'users', id), (snap) => {
+          if (snap.exists()) {
+            const prof = toProfile(snap.id, snap.data())
+            prof.isHeadAdmin = !!headAdminCache.current[id]
+            setUsers((prev) => ({ ...prev, [id]: prof }))
+          }
         }),
       )
+      getDoc(doc(db, 'admins', id))
+        .then((adminSnap) => {
+          const isAdmin = adminSnap.exists()
+          headAdminCache.current[id] = isAdmin
+          if (isAdmin) {
+            setUsers((prev) => (prev[id] ? { ...prev, [id]: { ...prev[id], isHeadAdmin: true } } : prev))
+          }
+        })
+        .catch(() => {})
     }
   }, [])
 
@@ -329,19 +360,46 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
   const toggleReaction = useCallback(
     async (conversation: Conversation, messageId: string, emoji: string, hasReacted: boolean) => {
-      const ref = doc(getDb(), messagesPath(conversation), messageId)
-      const snap = await getDoc(ref)
-      if (!snap.exists()) return
-      const current = (snap.data().reactions as Record<string, string[]>) ?? {}
-      const list = Array.isArray(current[emoji]) ? current[emoji] : []
-      const nextList = hasReacted ? list.filter((id) => id !== uid) : list.includes(uid) ? list : [...list, uid]
-      const nextReactions: Record<string, string[]> = { ...current }
-      if (nextList.length > 0) {
-        nextReactions[emoji] = nextList
-      } else {
-        delete nextReactions[emoji]
+      const docPath = `${messagesPath(conversation)}/${messageId}`
+      const prevTask = reactionQueues.current.get(docPath) ?? Promise.resolve()
+      const task = prevTask
+        .catch(() => {})
+        .then(async () => {
+          const db = getDb()
+          const ref = doc(db, docPath)
+          const fieldPath = new FieldPath('userReactions', uid)
+          await runTransaction(db, async (tx) => {
+            const snap = await tx.get(ref)
+            if (!snap.exists()) return
+            const data = snap.data()
+            const userReactions = (data.userReactions as Record<string, unknown> | undefined) ?? {}
+            const rawList = userReactions[uid]
+            const currentList = Array.isArray(rawList)
+              ? rawList.filter((item): item is string => typeof item === 'string')
+              : []
+
+            let nextList: string[]
+            if (hasReacted) {
+              nextList = currentList.filter((item) => item !== emoji)
+            } else {
+              if (currentList.includes(emoji)) return
+              if (currentList.length >= 20) {
+                throw new Error('Bir mesaja en fazla 20 farklı tepki ekleyebilirsin.')
+              }
+              nextList = [...currentList, emoji]
+            }
+
+            tx.update(ref, fieldPath, nextList.length > 0 ? nextList : deleteField())
+          })
+        })
+      reactionQueues.current.set(docPath, task)
+      try {
+        await task
+      } finally {
+        if (reactionQueues.current.get(docPath) === task) {
+          reactionQueues.current.delete(docPath)
+        }
       }
-      await updateDoc(ref, { reactions: nextReactions })
     },
     [uid],
   )
@@ -454,12 +512,59 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     [],
   )
 
+  const addServerEmoji = useCallback(
+    async (serverId: string, name: string, file: File) => {
+      const cleanName = normalizeEmojiName(name)
+      if (cleanName.length < 2 || cleanName.length > 32) {
+        throw new Error('Emoji adı 2-32 karakter olmalı.')
+      }
+      const imageUrl = await prepareImageDataUrl(file, 'customEmoji')
+      await addDoc(collection(getDb(), 'servers', serverId, 'emojis'), {
+        name: cleanName,
+        imageUrl,
+        createdBy: uid,
+        createdAt: serverTimestamp(),
+      })
+    },
+    [uid],
+  )
+
+  const renameServerEmoji = useCallback(async (serverId: string, emojiId: string, name: string) => {
+    const cleanName = normalizeEmojiName(name)
+    if (cleanName.length < 2 || cleanName.length > 32) {
+      throw new Error('Emoji adı 2-32 karakter olmalı.')
+    }
+    await updateDoc(doc(getDb(), 'servers', serverId, 'emojis', emojiId), { name: cleanName })
+  }, [])
+
+  const deleteServerEmoji = useCallback(async (serverId: string, emojiId: string) => {
+    await deleteDoc(doc(getDb(), 'servers', serverId, 'emojis', emojiId))
+  }, [])
+
   const deleteServer = useCallback(
     async (serverId: string) => {
       if (voiceRef.current?.serverId === serverId) {
         setVoice(null)
       }
-      await deleteDoc(doc(getDb(), 'servers', serverId))
+      const db = getDb()
+      await getDocs(collection(db, 'servers', serverId, 'emojis'))
+        .then(async (snap) => {
+          if (snap.empty) return
+          let batch = writeBatch(db)
+          let count = 0
+          for (const d of snap.docs) {
+            batch.delete(d.ref)
+            count++
+            if (count === 400) {
+              await batch.commit()
+              batch = writeBatch(db)
+              count = 0
+            }
+          }
+          if (count > 0) await batch.commit()
+        })
+        .catch(() => {})
+      await deleteDoc(doc(db, 'servers', serverId))
       delete lastChannel.current[serverId]
       setView((prev) => (prev.kind === 'channel' && prev.serverId === serverId ? { kind: 'home' } : prev))
       setSettings((prev) => (prev && typeof prev === 'object' && prev.serverId === serverId ? null : prev))
@@ -628,6 +733,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       createServer,
       joinServer,
       updateServer,
+      addServerEmoji,
+      renameServerEmoji,
+      deleteServerEmoji,
       saveServerRoles,
       assignMemberRole,
       kickMember,
@@ -668,6 +776,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       createServer,
       joinServer,
       updateServer,
+      addServerEmoji,
+      renameServerEmoji,
+      deleteServerEmoji,
       saveServerRoles,
       assignMemberRole,
       kickMember,
@@ -708,6 +819,36 @@ export function useUsers(ids: string[]) {
   return users
 }
 
+function mergeMessageReactions(rawReactions: unknown, rawUserReactions: unknown): Record<string, string[]> | undefined {
+  const merged: Record<string, string[]> = {}
+  const add = (emoji: string, reactorId: string) => {
+    if (!emoji || !reactorId) return
+    const list = merged[emoji]
+    if (!list) merged[emoji] = [reactorId]
+    else if (!list.includes(reactorId)) list.push(reactorId)
+  }
+
+  if (rawReactions && typeof rawReactions === 'object' && !Array.isArray(rawReactions)) {
+    for (const [emoji, list] of Object.entries(rawReactions as Record<string, unknown>)) {
+      if (!Array.isArray(list)) continue
+      for (const reactorId of list) {
+        if (typeof reactorId === 'string') add(emoji, reactorId)
+      }
+    }
+  }
+
+  if (rawUserReactions && typeof rawUserReactions === 'object' && !Array.isArray(rawUserReactions)) {
+    for (const [reactorId, emojis] of Object.entries(rawUserReactions as Record<string, unknown>)) {
+      if (!Array.isArray(emojis)) continue
+      for (const emoji of emojis) {
+        if (typeof emoji === 'string') add(emoji, reactorId)
+      }
+    }
+  }
+
+  return Object.keys(merged).length > 0 ? merged : undefined
+}
+
 export function useMessages(conversation: Conversation | null) {
   const path = conversation ? messagesPath(conversation) : null
   const [state, setState] = useState<{ path: string | null; list: Message[]; loaded: boolean }>({
@@ -733,7 +874,7 @@ export function useMessages(conversation: Conversation | null) {
               content: data.content,
               ts: toMillis(data.ts),
               replyTo: data.replyTo as MessageReplyRef | undefined,
-              reactions: (data.reactions as Record<string, string[]>) | undefined,
+              reactions: mergeMessageReactions(data.reactions, data.userReactions),
             }
           }),
         })
@@ -743,4 +884,37 @@ export function useMessages(conversation: Conversation | null) {
   }, [path])
 
   return state.path === path ? state : { path, list: [], loaded: false }
+}
+
+export function useServerEmojis(serverId?: string) {
+  const [state, setState] = useState<{ serverId: string | undefined; list: ServerEmoji[] }>({
+    serverId: undefined,
+    list: [],
+  })
+
+  useEffect(() => {
+    if (!serverId) return
+    const q = query(collection(getDb(), 'servers', serverId, 'emojis'), orderBy('createdAt', 'asc'))
+    return onSnapshot(
+      q,
+      (snap) => {
+        setState({
+          serverId,
+          list: snap.docs.map((d) => {
+            const data = d.data({ serverTimestamps: 'estimate' })
+            return {
+              id: d.id,
+              name: String(data.name ?? 'emoji'),
+              imageUrl: String(data.imageUrl ?? ''),
+              createdBy: String(data.createdBy ?? ''),
+              createdAt: toMillis(data.createdAt),
+            } satisfies ServerEmoji
+          }),
+        })
+      },
+      () => setState({ serverId, list: [] }),
+    )
+  }, [serverId])
+
+  return serverId && state.serverId === serverId ? state.list : []
 }
