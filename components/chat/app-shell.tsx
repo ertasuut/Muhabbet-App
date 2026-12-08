@@ -20,7 +20,6 @@ import { FriendsHome } from './friends-home'
 import { SettingsModal } from './settings-modal'
 import { NotificationsProvider } from './notifications'
 import { HeadminPanel } from './headmin-panel'
-import { markDmReadOnStorage } from './notifications'
 
 function StealthBanner({ serverName }: { serverName: string }) {
   const { openHome, voice, leaveVoice } = useChat()
@@ -142,11 +141,6 @@ function DmContent({ dmId }: { dmId: string }) {
   const partnerId = dm ? dmPartner(dm, me.id) : dmId.split('_').find((id) => id !== me.id) ?? ''
   const users = useUsers([partnerId])
   const user = users[partnerId]
-
-  // Bu DM aktif olarak açıldığında bildirim panelindeki "okunmadı" işaretini temizle.
-  useEffect(() => {
-    markDmReadOnStorage(dmId)
-  }, [dmId])
 
   if (!user) return <Placeholder text="Sohbet yükleniyor" />
   return (

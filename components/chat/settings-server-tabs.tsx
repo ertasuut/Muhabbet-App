@@ -1,7 +1,26 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import { ArrowDown, ArrowUp, Check, Copy, Crown, Hash, Pencil, Plus, Shield, SmilePlus, Trash2, Upload, UserMinus, Volume2, X } from 'lucide-react'
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  Copy,
+  Hash,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Save,
+  Shield,
+  SmilePlus,
+  Trash2,
+  Upload,
+  UserMinus,
+  Volume2,
+  X,
+} from 'lucide-react'
+import { doc, serverTimestamp, setDoc } from 'firebase/firestore'
+import { getDb } from '@/lib/firebase'
 import { cn } from '@/lib/utils'
 import { prepareImageDataUrl } from '@/lib/image-data'
 import { AVATAR_COLORS, initials, normalizeEmojiName, statusLabel, type Permission, type Role, type Server, type ServerEmoji } from '@/lib/types'
@@ -10,8 +29,34 @@ import { authErrorMessage } from '@/components/auth/auth-provider'
 import { useChat, useServerEmojis, useUsers } from './store'
 import { UserAvatar } from './user-avatar'
 import { HeadAdminBadge } from './head-admin-badge'
+import {
+  DEFAULT_OWNER_BADGE,
+  OwnerBadge,
+  useOwnerBadgeConfig,
+  type OwnerBadgeColor,
+  type OwnerBadgeConfig,
+  type OwnerBadgeIcon,
+} from './owner-badge'
 import { ImageUploadOverlay } from './image-upload-overlay'
 import { ColorSwatches, SectionTitle, SettingRow, SettingsCard, ToggleSwitch, UnsavedChangesBar } from './settings-controls'
+
+const ownerIconOptions: { value: OwnerBadgeIcon; label: string }[] = [
+  { value: 'crown', label: 'Taç' },
+  { value: 'shield', label: 'Kalkan' },
+  { value: 'flame', label: 'Alev' },
+  { value: 'star', label: 'Yıldız' },
+  { value: 'zap', label: 'Şimşek' },
+  { value: 'sparkles', label: 'Parıltı' },
+  { value: 'none', label: 'Sadece Yazı' },
+]
+
+const ownerColorOptions: { value: OwnerBadgeColor; label: string; swatch: string }[] = [
+  { value: 'amber', label: 'Kehribar', swatch: 'bg-amber-400' },
+  { value: 'red', label: 'Kırmızı', swatch: 'bg-dnd' },
+  { value: 'emerald', label: 'Zümrüt', swatch: 'bg-emerald-400' },
+  { value: 'violet', label: 'Mor', swatch: 'bg-violet-400' },
+  { value: 'sky', label: 'Mavi', swatch: 'bg-sky-400' },
+]
 
 export function ServerOverviewTab({ server }: { server: Server }) {
   const { me, updateServer, deleteServer } = useChat()
@@ -209,9 +254,18 @@ export function ServerOverviewTab({ server }: { server: Server }) {
 export function ServerRolesTab({ server }: { server: Server }) {
   const { me, saveServerRoles } = useChat()
   const canManageRoles = hasPermission(server, me.id, 'manage_roles', me.isHeadAdmin)
-  // Rol rozeti (ikon) yükleme/değiştirme/silme yalnızca sunucu kurucusuna ve "Yönetici" (administrator)
-  // yetkisine sahip kişilere açıktır; manage_roles yetkisi tek başına bunun için yeterli değildir.
   const canEditRoleIcon = isServerAdmin(server, me.id, me.isHeadAdmin)
+  const isOwner = server.ownerId === me.id || !!me.isHeadAdmin
+
+  const liveOwnerBadge = useOwnerBadgeConfig(server.id)
+  const [badgeDraft, setBadgeDraft] = useState<OwnerBadgeConfig>(liveOwnerBadge)
+  const [savingBadge, setSavingBadge] = useState(false)
+  const [badgeSaved, setBadgeSaved] = useState(false)
+
+  useEffect(() => {
+    setBadgeDraft(liveOwnerBadge)
+  }, [server.id, liveOwnerBadge])
+
   const serverRoles = sortRoles(server.roles ?? [])
   const [draftRoles, setDraftRoles] = useState<Role[]>(serverRoles)
   const [selectedId, setSelectedId] = useState<string | null>(serverRoles[0]?.id ?? null)
@@ -225,7 +279,35 @@ export function ServerRolesTab({ server }: { server: Server }) {
   }, [server.id, server.roles])
 
   const selected = draftRoles.find((r) => r.id === selectedId) ?? null
-  const dirty = JSON.stringify(sortRoles(draftRoles)) !== JSON.stringify(serverRoles)
+  const dirty = canManageRoles && JSON.stringify(sortRoles(draftRoles)) !== JSON.stringify(serverRoles)
+
+  const saveOwnerBadgeConfig = async (nextConfig: OwnerBadgeConfig) => {
+    setSavingBadge(true)
+    setError(null)
+    setBadgeSaved(false)
+    const normalized: OwnerBadgeConfig = {
+      label: nextConfig.label.trim().slice(0, 24),
+      icon: nextConfig.icon,
+      color: nextConfig.color,
+    }
+    try {
+      await setDoc(
+        doc(getDb(), 'servers', server.id),
+        {
+          ownerBadge: normalized,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      )
+      setBadgeDraft(normalized)
+      setBadgeSaved(true)
+      setTimeout(() => setBadgeSaved(false), 2500)
+    } catch (err) {
+      setError(authErrorMessage(err))
+    } finally {
+      setSavingBadge(false)
+    }
+  }
 
   const addRole = (preset?: (typeof ROLE_PRESETS)[number]) => {
     const topPos = draftRoles.reduce((max, r) => Math.max(max, r.position), 0)
@@ -303,10 +385,111 @@ export function ServerRolesTab({ server }: { server: Server }) {
         title="Roller ve Yetkilendirme"
         description={
           canManageRoles
-            ? 'Discord tarzı özel roller oluştur, renk ve yetki anahtarlarını belirle. Her üye aynı anda yalnızca tek bir role sahip olabilir.'
+            ? 'Discord tarzı özel roller oluştur, renk, simge ve yetki anahtarlarını belirle. Her üye aynı anda yalnızca tek bir role sahip olabilir.'
             : 'Bu sunucudaki rolleri ve yetkileri görüntülüyorsun.'
         }
       />
+
+      {isOwner && (
+        <SettingsCard className="mb-5 flex flex-col gap-4">
+          <div>
+            <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Kurucu Rozeti</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Rozet yazısını (boş bırakırsanız yalnızca ikon görünür), simgesini ve rengini özelleştirin.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-panel px-4 py-3">
+            <div className="flex flex-col gap-1">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Önizleme</span>
+              <div className="flex items-center gap-3">
+                <OwnerBadge overrideConfig={badgeDraft} />
+                <OwnerBadge overrideConfig={badgeDraft} compact />
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={savingBadge}
+              onClick={() => {
+                setBadgeDraft(DEFAULT_OWNER_BADGE)
+                void saveOwnerBadgeConfig(DEFAULT_OWNER_BADGE)
+              }}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs font-semibold hover:bg-accent disabled:opacity-50"
+            >
+              <RotateCcw className="size-3.5" aria-hidden="true" />
+              Varsayılan
+            </button>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="flex flex-col gap-1 text-xs font-medium">
+              Rozet metni (en fazla 24 karakter)
+              <input
+                type="text"
+                value={badgeDraft.label}
+                onChange={(e) => setBadgeDraft((prev) => ({ ...prev, label: e.target.value.slice(0, 24) }))}
+                maxLength={24}
+                placeholder="ör. Kurucu, Sahip veya boş"
+                className="rounded-lg border border-border bg-input px-3 py-2 text-sm outline-none focus:border-primary"
+              />
+            </label>
+
+            <label className="flex flex-col gap-1 text-xs font-medium">
+              Rozet simgesi
+              <select
+                value={badgeDraft.icon}
+                onChange={(e) =>
+                  setBadgeDraft((prev) => ({ ...prev, icon: e.target.value as OwnerBadgeIcon }))
+                }
+                className="rounded-lg border border-border bg-input px-3 py-2 text-sm outline-none focus:border-primary"
+              >
+                {ownerIconOptions.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <span className="text-xs font-medium">Rozet rengi</span>
+            <div className="flex flex-wrap gap-2">
+              {ownerColorOptions.map((c) => {
+                const selectedColor = badgeDraft.color === c.value
+                return (
+                  <button
+                    key={c.value}
+                    type="button"
+                    onClick={() => setBadgeDraft((prev) => ({ ...prev, color: c.value }))}
+                    className={`inline-flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                      selectedColor
+                        ? 'border-primary bg-primary/15 text-foreground'
+                        : 'border-border bg-panel text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    <span className={`size-2.5 rounded-full ${c.swatch}`} aria-hidden="true" />
+                    {c.label}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={savingBadge}
+              onClick={() => void saveOwnerBadgeConfig(badgeDraft)}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-primary px-3.5 py-2 text-sm font-semibold text-primary-foreground disabled:opacity-40"
+            >
+              <Save className="size-4" aria-hidden="true" />
+              {savingBadge ? 'Kaydediliyor...' : 'Rozeti Kaydet'}
+            </button>
+            {badgeSaved && <span className="text-xs font-semibold text-online">Kaydedildi</span>}
+          </div>
+        </SettingsCard>
+      )}
 
       {canManageRoles && (
         <div className="mb-4 flex flex-wrap items-center gap-2">
@@ -505,7 +688,7 @@ export function ServerRolesTab({ server }: { server: Server }) {
       )}
 
       <UnsavedChangesBar
-        dirty={canManageRoles && dirty}
+        dirty={dirty}
         saving={saving}
         error={error}
         onReset={() => {
@@ -640,8 +823,6 @@ export function ServerMembersTab({ server }: { server: Server }) {
   const [busyUid, setBusyUid] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
-  // Tekil rol mantığı: bir role tıklamak o rolü atar ve varsa önceki rolün yerine geçer;
-  // zaten atanmış role tekrar tıklamak rolü kaldırır. Bir üye aynı anda yalnızca tek role sahip olabilir.
   const pickMemberRole = async (uid: string, roleId: string) => {
     setBusyUid(uid)
     setError(null)
@@ -654,7 +835,6 @@ export function ServerMembersTab({ server }: { server: Server }) {
     }
   }
 
-  // Üyeyi sunucudan atmak kalıcı bir işlemdir; her zaman bir onay adımından geçer.
   const handleKick = async (u: { id: string; name: string }) => {
     if (!window.confirm(`${u.name} adlı üyeyi sunucudan atmak istediğine emin misin?`)) return
     setBusyUid(u.id)
@@ -695,7 +875,7 @@ export function ServerMembersTab({ server }: { server: Server }) {
                     <p className="flex flex-wrap items-center gap-1.5 truncate text-sm font-semibold">
                       <span style={{ color: topRole?.color }}>{u.name}</span>
                       {u.isHeadAdmin && <HeadAdminBadge compact />}
-                      {isOwner && <Crown className="size-3.5 shrink-0 text-idle" aria-label="Sunucu kurucusu" />}
+                      {isOwner && <OwnerBadge serverId={server.id} compact />}
                     </p>
                     <p className="truncate text-xs text-muted-foreground">
                       @{u.handle} • {u.activity || statusLabel[u.status]}
@@ -717,7 +897,6 @@ export function ServerMembersTab({ server }: { server: Server }) {
                       </span>
                     ))}
 
-                    {/* Kendi satırında rol atama düğmesi hiç gösterilmez: kimse kendi rolünü değiştiremez. */}
                     {canManageRoles && allRoles.length > 0 && !isSelf && (
                       <button
                         type="button"

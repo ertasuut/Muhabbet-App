@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, type CSSProperties } from 'react'
 import {
   Check,
   ChevronDown,
@@ -14,18 +14,160 @@ import {
   PhoneOff,
   Plus,
   Settings,
+  Shield,
   Signal,
   Users,
   Volume2,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { statusLabel, type Status } from '@/lib/types'
-import { hasPermission } from '@/lib/permissions'
+import { statusLabel, type Server, type Status } from '@/lib/types'
+import { canAccessServerSettings, hasPermission } from '@/lib/permissions'
 import { useAuth } from '@/components/auth/auth-provider'
 import { dmPartner, useChat, useUsers } from './store'
+import { useNotifications } from './notifications'
 import { UserAvatar } from './user-avatar'
 import { FormDialog } from './form-dialog'
 import { HeadAdminBadge } from './head-admin-badge'
+import { OwnerBadge } from './owner-badge'
+
+type SidebarRoleKind = 'admin' | 'moderator' | 'vip'
+
+type ServerRoleRecord = {
+  id?: string
+  name?: string
+  color?: string
+}
+
+type SidebarRoleBadgeItem = {
+  key: string
+  kind: SidebarRoleKind
+  title: string
+  color?: string
+}
+
+function normalizeRoleColor(rawColor: unknown): string | undefined {
+  if (typeof rawColor !== 'string') return undefined
+  const val = rawColor.trim()
+  if (!val) return undefined
+  if (val === 'red' || val === 'dnd') return 'rgb(239 68 68)'
+  if (val === 'amber' || val === 'yellow' || val === 'gold') return 'rgb(245 158 11)'
+  if (val === 'emerald' || val === 'green') return 'rgb(16 185 129)'
+  if (val === 'violet' || val === 'purple') return 'rgb(139 92 246)'
+  if (val === 'sky' || val === 'blue') return 'rgb(14 165 233)'
+  return val
+}
+
+function getSidebarRoleBadges(server: Server | undefined, userId: string): SidebarRoleBadgeItem[] {
+  if (!server || !userId) return []
+
+  const results: SidebarRoleBadgeItem[] = []
+  const seen = new Set<string>()
+
+  const serverRoles = Array.isArray((server as { roles?: ServerRoleRecord[] }).roles)
+    ? ((server as { roles?: ServerRoleRecord[] }).roles ?? [])
+    : []
+
+  const isOwner = (server as { ownerId?: string }).ownerId === userId
+
+  const pushRole = (kind: SidebarRoleKind, title: string, roleObj?: ServerRoleRecord, fallbackColor?: string) => {
+    const dedupeKey = `${kind}:${roleObj?.id ?? title}`
+    if (seen.has(dedupeKey)) return
+    seen.add(dedupeKey)
+    results.push({
+      key: dedupeKey,
+      kind,
+      title,
+      color: normalizeRoleColor(roleObj?.color) ?? fallbackColor,
+    })
+  }
+
+  const rawRoles = Array.isArray((server as { memberRoles?: Record<string, unknown> }).memberRoles?.[userId])
+    ? ((server as { memberRoles?: Record<string, unknown[]> }).memberRoles?.[userId] ?? [])
+    : []
+
+  for (const r of rawRoles) {
+    const rawStr = typeof r === 'string' ? r : ''
+    const matchedRole = serverRoles.find((sr) => sr?.id === rawStr || sr?.name === rawStr)
+    const text = String(matchedRole?.name ?? rawStr).trim()
+    const lower = text.toLocaleLowerCase('tr')
+
+    if (!text) continue
+    if (lower.includes('kurucu') || lower.includes('owner')) {
+      continue
+    } else if (lower.includes('vip')) {
+      pushRole('vip', text, matchedRole, 'rgb(139 92 246)')
+    } else if (lower.includes('mod') || lower.includes('moderatör') || lower.includes('moderator')) {
+      pushRole('moderator', text, matchedRole, 'rgb(14 165 233)')
+    } else if (lower.includes('yönetici') || lower.includes('admin')) {
+      pushRole('admin', text, matchedRole, 'rgb(239 68 68)')
+    }
+  }
+
+  const perms = Array.isArray((server as { memberPerms?: Record<string, unknown> }).memberPerms?.[userId])
+    ? ((server as { memberPerms?: Record<string, string[]> }).memberPerms?.[userId] ?? [])
+    : []
+
+  const adminMatchedRole = serverRoles.find((sr) => {
+    const n = String(sr?.name ?? '').toLocaleLowerCase('tr')
+    return n.includes('yönetici') || n.includes('admin')
+  })
+
+  if (
+    !isOwner &&
+    (perms.includes('administrator') ||
+      hasPermission(server, userId, 'manage_server', false) ||
+      hasPermission(server, userId, 'manage_roles', false))
+  ) {
+    pushRole('admin', adminMatchedRole?.name ?? 'Yönetici', adminMatchedRole, 'rgb(239 68 68)')
+  }
+
+  const modMatchedRole = serverRoles.find((sr) => {
+    const n = String(sr?.name ?? '').toLocaleLowerCase('tr')
+    return n.includes('mod') || n.includes('moderatör') || n.includes('moderator')
+  })
+
+  if (
+    perms.includes('moderate_members') ||
+    perms.includes('kick_members') ||
+    perms.includes('ban_members') ||
+    perms.includes('manage_messages')
+  ) {
+    pushRole('moderator', modMatchedRole?.name ?? 'Moderatör', modMatchedRole, 'rgb(14 165 233)')
+  }
+
+  return results
+}
+
+function SidebarRoleBadge({ item }: { item: SidebarRoleBadgeItem }) {
+  const customStyle: CSSProperties | undefined = item.color
+    ? {
+        color: item.color,
+        borderColor: `color-mix(in srgb, ${item.color} 45%, transparent)`,
+        backgroundColor: `color-mix(in srgb, ${item.color} 16%, transparent)`,
+      }
+    : undefined
+
+  const fallbackClass =
+    item.kind === 'admin'
+      ? 'border-dnd/40 bg-dnd/15 text-dnd'
+      : item.kind === 'moderator'
+        ? 'border-sky-500/40 bg-sky-500/15 text-sky-400'
+        : 'border-violet-500/40 bg-violet-500/15 text-violet-400'
+
+  return (
+    <span
+      title={item.title}
+      aria-label={item.title}
+      style={customStyle}
+      className={cn(
+        'inline-flex size-4 shrink-0 items-center justify-center rounded border',
+        !customStyle && fallbackClass,
+      )}
+    >
+      <Shield className="size-2.5 fill-none" aria-hidden="true" />
+    </span>
+  )
+}
 
 function ServerMenu({ serverId }: { serverId: string }) {
   const { servers, me, createChannel, openSettings } = useChat()
@@ -35,6 +177,7 @@ function ServerMenu({ serverId }: { serverId: string }) {
   const [dialog, setDialog] = useState(false)
   if (!server) return <header className="h-12 shrink-0 border-b border-border" />
   const canManageChannels = hasPermission(server, me.id, 'manage_channels', me.isHeadAdmin)
+  const canOpenServerSettings = canAccessServerSettings(server, me.id, me.isHeadAdmin)
 
   return (
     <div className="relative">
@@ -77,17 +220,19 @@ function ServerMenu({ serverId }: { serverId: string }) {
               <Plus className="size-4" aria-hidden="true" />
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => {
-              setOpen(false)
-              openSettings({ kind: 'server', serverId: server.id })
-            }}
-            className="flex items-center justify-between rounded-md px-2 py-2 text-left text-sm font-medium hover:bg-accent"
-          >
-            Sunucu ayarları
-            <Settings className="size-4" aria-hidden="true" />
-          </button>
+          {canOpenServerSettings && (
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false)
+                openSettings({ kind: 'server', serverId: server.id })
+              }}
+              className="flex items-center justify-between rounded-md px-2 py-2 text-left text-sm font-medium hover:bg-accent"
+            >
+              Sunucu ayarları
+              <Settings className="size-4" aria-hidden="true" />
+            </button>
+          )}
         </div>
       )}
       <FormDialog
@@ -115,6 +260,7 @@ function ServerMenu({ serverId }: { serverId: string }) {
 
 function ServerChannels({ serverId }: { serverId: string }) {
   const { me, view, servers, channels, openChannel, voice, joinVoice } = useChat()
+  const { unreadChannelCounts, markChannelRead } = useNotifications()
   const server = servers.find((s) => s.id === serverId)
   const users = useUsers(channels.flatMap((c) => c.voiceMembers))
   const categories = [...new Set(channels.map((c) => c.category))]
@@ -132,11 +278,15 @@ function ServerChannels({ serverId }: { serverId: string }) {
                 .map((channel) => {
                   const active = view.kind === 'channel' && view.channelId === channel.id
                   const Icon = channel.type === 'text' ? Hash : Volume2
+                  const unreadCount = channel.type === 'text' && !active ? unreadChannelCounts[channel.id] ?? 0 : 0
+                  const badgeText = unreadCount > 99 ? '99+' : String(unreadCount)
+
                   return (
                     <li key={channel.id}>
                       <button
                         type="button"
                         onClick={() => {
+                          if (channel.type === 'text') markChannelRead(channel.id)
                           if (channel.type === 'voice' && server) joinVoice(server, channel).catch(() => {})
                           openChannel(serverId, channel.id)
                         }}
@@ -144,10 +294,19 @@ function ServerChannels({ serverId }: { serverId: string }) {
                         className={cn(
                           'flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[15px] transition-colors',
                           active ? 'bg-accent text-foreground' : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+                          unreadCount > 0 && !active && 'font-semibold text-foreground',
                         )}
                       >
                         <Icon className="size-5 shrink-0 opacity-70" aria-hidden="true" />
                         <span className="truncate font-medium">{channel.name}</span>
+                        {unreadCount > 0 && (
+                          <span className="ml-auto inline-flex shrink-0 items-center gap-1.5">
+                            <span className="size-2 rounded-full bg-dnd" aria-hidden="true" />
+                            <span className="rounded-full bg-dnd px-1.5 py-0.5 text-[10px] font-bold leading-none text-white">
+                              {badgeText}
+                            </span>
+                          </span>
+                        )}
                       </button>
                       {channel.type === 'voice' && channel.voiceMembers.length > 0 && (
                         <ul className="ml-7 mt-0.5 flex flex-col gap-0.5 pb-1" aria-label={`${channel.name} odasındakiler`}>
@@ -283,11 +442,15 @@ const statuses: Status[] = ['online', 'idle', 'dnd', 'offline']
 const statusDot: Record<Status, string> = { online: 'bg-online', idle: 'bg-idle', dnd: 'bg-dnd', offline: 'bg-offline' }
 
 function UserPanel() {
-  const { me, voice, toggleVoice, openSettings } = useChat()
+  const { me, view, servers, voice, toggleVoice, openSettings } = useChat()
   const { setStatus, signOut } = useAuth()
   const [menuOpen, setMenuOpen] = useState(false)
   const muted = voice?.muted ?? false
   const deafened = voice?.deafened ?? false
+  const activeServer = view.kind === 'channel' ? servers.find((s) => s.id === view.serverId) : undefined
+  const isOwner = !!activeServer && activeServer.ownerId === me.id
+  const roleBadges = getSidebarRoleBadges(activeServer, me.id)
+
   return (
     <div className="relative bg-panel">
       {menuOpen && (
@@ -331,21 +494,25 @@ function UserPanel() {
         </div>
       )}
       <VoiceStatusBar />
-      <div className="flex items-center gap-2 px-2 py-2">
+      <div className="flex items-center gap-0.5 px-1.5 py-2">
         <button
           type="button"
           onClick={() => setMenuOpen((o) => !o)}
           aria-expanded={menuOpen}
           aria-label="Durum menüsünü aç"
-          className="flex min-w-0 flex-1 items-center gap-2 rounded-md p-0.5 text-left hover:bg-accent/60"
+          className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md p-0.5 text-left hover:bg-accent/60"
         >
           <UserAvatar user={me} size="sm" ringClass="ring-panel" />
           <span className="min-w-0 flex-1">
-            <span className="flex items-center gap-1">
-              <span className="truncate text-sm font-semibold leading-tight">{me.name}</span>
-              {me.isHeadAdmin && <HeadAdminBadge compact />}
+            <span className="flex min-w-0 items-center gap-1">
+              <span className="min-w-0 truncate text-xs font-semibold leading-tight">{me.name}</span>
+              {me.isHeadAdmin && <HeadAdminBadge compact iconOnly />}
+              {isOwner && activeServer && <OwnerBadge serverId={activeServer.id} compact iconOnly />}
+              {roleBadges.map((item) => (
+                <SidebarRoleBadge key={item.key} item={item} />
+              ))}
             </span>
-            <span className="block truncate text-xs text-muted-foreground">@{me.handle}</span>
+            <span className="block truncate text-[11px] leading-tight text-muted-foreground">@{me.handle}</span>
           </span>
         </button>
         <button
@@ -354,9 +521,9 @@ function UserPanel() {
           disabled={!voice}
           aria-label={muted ? 'Mikrofonu aç' : 'Mikrofonu kapat'}
           aria-pressed={muted}
-          className={cn('rounded-md p-1.5 hover:bg-accent disabled:opacity-40', muted ? 'text-dnd' : 'text-muted-foreground')}
+          className={cn('shrink-0 rounded-md p-1 hover:bg-accent disabled:opacity-40', muted ? 'text-dnd' : 'text-muted-foreground')}
         >
-          {muted ? <MicOff className="size-5" aria-hidden="true" /> : <Mic className="size-5" aria-hidden="true" />}
+          {muted ? <MicOff className="size-4" aria-hidden="true" /> : <Mic className="size-4" aria-hidden="true" />}
         </button>
         <button
           type="button"
@@ -364,9 +531,9 @@ function UserPanel() {
           disabled={!voice}
           aria-label={deafened ? 'Sesi aç' : 'Sağırlaştır'}
           aria-pressed={deafened}
-          className={cn('rounded-md p-1.5 hover:bg-accent disabled:opacity-40', deafened ? 'text-dnd' : 'text-muted-foreground')}
+          className={cn('shrink-0 rounded-md p-1 hover:bg-accent disabled:opacity-40', deafened ? 'text-dnd' : 'text-muted-foreground')}
         >
-          {deafened ? <HeadphoneOff className="size-5" aria-hidden="true" /> : <Headphones className="size-5" aria-hidden="true" />}
+          {deafened ? <HeadphoneOff className="size-4" aria-hidden="true" /> : <Headphones className="size-4" aria-hidden="true" />}
         </button>
         <button
           type="button"
@@ -376,9 +543,9 @@ function UserPanel() {
           }}
           title="Kullanıcı Ayarları (Ctrl+,)"
           aria-label="Kullanıcı ayarları"
-          className="rounded-md p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+          className="shrink-0 rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
         >
-          <Settings className="size-5" aria-hidden="true" />
+          <Settings className="size-4" aria-hidden="true" />
         </button>
       </div>
     </div>

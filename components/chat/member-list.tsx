@@ -1,13 +1,17 @@
 'use client'
 
+import { Shield } from 'lucide-react'
 import type { Server, UserProfile } from '@/lib/types'
 import { getTopRole, sortRoles } from '@/lib/permissions'
 import { useUsers } from './store'
 import { UserAvatar } from './user-avatar'
 import { HeadAdminBadge } from './head-admin-badge'
+import { OWNER_BADGE_HEX, OwnerBadge, useOwnerBadgeConfig } from './owner-badge'
 
 function Group({ title, members, server }: { title: string; members: UserProfile[]; server: Server }) {
+  const ownerBadgeConfig = useOwnerBadgeConfig(server.id)
   if (members.length === 0) return null
+
   return (
     <section className="mb-5" aria-label={title}>
       <h3 className="mb-1 px-2 text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
@@ -15,7 +19,18 @@ function Group({ title, members, server }: { title: string; members: UserProfile
       </h3>
       <ul className="flex flex-col gap-0.5">
         {members.map((u) => {
+          const isOwner = u.id === server.ownerId
           const topRole = getTopRole(server, u.id)
+          const isDuplicateOwnerRole =
+            isOwner &&
+            topRole &&
+            ['kurucu', 'owner'].includes(topRole.name.trim().toLocaleLowerCase('tr'))
+
+          const nameColor =
+            u.status === 'offline'
+              ? undefined
+              : topRole?.color ?? (isOwner ? OWNER_BADGE_HEX[ownerBadgeConfig.color] : u.color)
+
           return (
             <li
               key={u.id}
@@ -24,14 +39,12 @@ function Group({ title, members, server }: { title: string; members: UserProfile
               <UserAvatar user={u} size="sm" />
               <span className="min-w-0 flex-1">
                 <span className="flex flex-wrap items-center gap-1.5">
-                  <span
-                    className="truncate text-sm font-medium"
-                    style={{ color: u.status === 'offline' ? undefined : topRole?.color ?? u.color }}
-                  >
+                  <span className="truncate text-sm font-medium" style={{ color: nameColor }}>
                     {u.name}
                   </span>
                   {u.isHeadAdmin && <HeadAdminBadge compact />}
-                  {topRole && (
+                  {isOwner && <OwnerBadge serverId={server.id} compact />}
+                  {topRole && !isDuplicateOwnerRole && (
                     <span
                       className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none"
                       style={{
@@ -39,7 +52,11 @@ function Group({ title, members, server }: { title: string; members: UserProfile
                         color: topRole.color,
                       }}
                     >
-                      {topRole.iconUrl && <img src={topRole.iconUrl} alt="" className="size-3 rounded-sm object-cover" />}
+                      {topRole.iconUrl ? (
+                        <img src={topRole.iconUrl} alt="" className="size-3 rounded-sm object-cover" />
+                      ) : (
+                        <Shield className="size-3 fill-none" aria-hidden="true" />
+                      )}
                       {topRole.name}
                     </span>
                   )}

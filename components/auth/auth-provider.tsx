@@ -57,13 +57,15 @@ export function authErrorMessage(err: unknown): string {
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null)
   const [rawProfile, setProfile] = useState<UserProfile | null>(null)
+  const [profileLoaded, setProfileLoaded] = useState(false)
   const [isHead, setIsHead] = useState(false)
-  const [loading, setLoading] = useState(firebaseConfigured)
+  const [authReady, setAuthReady] = useState(!firebaseConfigured)
   const presenceSet = useRef(false)
 
   // Headmin bilgisi yalnızca admins/{uid} belgesinden gelir. Bu belge Firebase konsolundan elle eklenir,
   // kullanıcılar kendi belgelerine yazdıkları bir alanla headmin olamaz.
   const profile = useMemo(() => (rawProfile ? { ...rawProfile, isHeadAdmin: isHead } : null), [rawProfile, isHead])
+  const loading = firebaseConfigured ? (!authReady || (!!user && !profileLoaded && !rawProfile)) : false
 
   useEffect(() => {
     if (!firebaseConfigured) return
@@ -72,9 +74,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       presenceSet.current = false
       if (!u) {
         setProfile(null)
+        setProfileLoaded(false)
         setIsHead(false)
-        setLoading(false)
+      } else {
+        setProfileLoaded(false)
       }
+      setAuthReady(true)
     })
   }, [])
 
@@ -101,17 +106,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       (snap) => {
         if (!snap.exists()) {
           setProfile(null)
+          setProfileLoaded(true)
           return
         }
         const p = toProfile(snap.id, snap.data())
         setProfile(p)
-        setLoading(false)
+        setProfileLoaded(true)
         if (!presenceSet.current) {
           presenceSet.current = true
           if (p.status === 'offline') updateDoc(ref, { status: 'online' }).catch(() => {})
         }
       },
-      () => setLoading(false),
+      () => {
+        setProfileLoaded(true)
+      },
     )
     const markOffline = () => {
       updateDoc(ref, { status: 'offline' }).catch(() => {})

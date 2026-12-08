@@ -1,18 +1,20 @@
 'use client'
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
-import { Eye, Megaphone, RefreshCw, Trash2, X } from 'lucide-react'
+import { Eye, Megaphone, RefreshCw, RotateCcw, Save, Trash2, X } from 'lucide-react'
 import {
   addDoc,
   collection,
   deleteDoc,
   doc,
   getCountFromServer,
+  getDoc,
   getDocs,
   limit,
   orderBy,
   query,
   serverTimestamp,
+  setDoc,
   updateDoc,
   writeBatch,
 } from 'firebase/firestore'
@@ -20,10 +22,35 @@ import { getDb } from '@/lib/firebase'
 import { authErrorMessage, useAuth } from '@/components/auth/auth-provider'
 import { toMillis } from '@/lib/types'
 import { useChat } from './store'
+import {
+  DEFAULT_HEAD_ADMIN_BADGE,
+  HeadAdminBadge,
+  type HeadAdminBadgeColor,
+  type HeadAdminBadgeConfig,
+  type HeadAdminBadgeIcon,
+} from './head-admin-badge'
 
 type UserRow = { id: string; name: string; handle: string; banned: boolean }
 type ServerRow = { id: string; name: string; members: number }
 type LogRow = { id: string; action: string; target: string; at: number }
+
+const iconOptions: { value: HeadAdminBadgeIcon; label: string }[] = [
+  { value: 'shield', label: 'Kalkan' },
+  { value: 'crown', label: 'Taç' },
+  { value: 'flame', label: 'Alev' },
+  { value: 'star', label: 'Yıldız' },
+  { value: 'zap', label: 'Şimşek' },
+  { value: 'sparkles', label: 'Parıltı' },
+  { value: 'none', label: 'Sadece Yazı' },
+]
+
+const colorOptions: { value: HeadAdminBadgeColor; label: string; swatch: string }[] = [
+  { value: 'red', label: 'Kırmızı', swatch: 'bg-dnd' },
+  { value: 'amber', label: 'Kehribar', swatch: 'bg-amber-400' },
+  { value: 'emerald', label: 'Zümrüt', swatch: 'bg-emerald-400' },
+  { value: 'violet', label: 'Mor', swatch: 'bg-violet-400' },
+  { value: 'sky', label: 'Mavi', swatch: 'bg-sky-400' },
+]
 
 async function wipeCollection(path: string) {
   const db = getDb()
@@ -91,6 +118,10 @@ export function HeadminPanel({ open, onClose }: { open: boolean; onClose: () => 
   const [announcing, setAnnouncing] = useState(false)
   const [announceDone, setAnnounceDone] = useState(false)
 
+  const [badgeDraft, setBadgeDraft] = useState<HeadAdminBadgeConfig>(DEFAULT_HEAD_ADMIN_BADGE)
+  const [savingBadge, setSavingBadge] = useState(false)
+  const [badgeSaved, setBadgeSaved] = useState(false)
+
   const myId = profile?.id ?? ''
 
   const writeLog = useCallback(
@@ -106,6 +137,26 @@ export function HeadminPanel({ open, onClose }: { open: boolean; onClose: () => 
     [myId],
   )
 
+  const loadBadgeConfig = useCallback(async () => {
+    try {
+      const snap = await getDoc(doc(getDb(), 'config', 'headAdminBadge'))
+      if (!snap.exists()) {
+        setBadgeDraft(DEFAULT_HEAD_ADMIN_BADGE)
+        return
+      }
+      const data = snap.data()
+      const validIcons: HeadAdminBadgeIcon[] = ['shield', 'crown', 'flame', 'star', 'zap', 'sparkles', 'none']
+      const validColors: HeadAdminBadgeColor[] = ['red', 'amber', 'emerald', 'violet', 'sky']
+      setBadgeDraft({
+        label: typeof data.label === 'string' ? data.label.slice(0, 24) : DEFAULT_HEAD_ADMIN_BADGE.label,
+        icon: validIcons.includes(data.icon) ? data.icon : DEFAULT_HEAD_ADMIN_BADGE.icon,
+        color: validColors.includes(data.color) ? data.color : DEFAULT_HEAD_ADMIN_BADGE.color,
+      })
+    } catch {
+      setBadgeDraft(DEFAULT_HEAD_ADMIN_BADGE)
+    }
+  }, [])
+
   const load = useCallback(async () => {
     setLoading(true)
     setError(null)
@@ -118,6 +169,7 @@ export function HeadminPanel({ open, onClose }: { open: boolean; onClose: () => 
         getDocs(query(collection(db, 'servers'), limit(100))),
         getDocs(query(collection(db, 'auditLogs'), orderBy('at', 'desc'), limit(30))),
       ])
+      await loadBadgeConfig()
       setStats({ users: uc.data().count, servers: sc.data().count })
       setUsers(
         us.docs.map((d) => ({
@@ -147,7 +199,7 @@ export function HeadminPanel({ open, onClose }: { open: boolean; onClose: () => 
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [loadBadgeConfig])
 
   useEffect(() => {
     const d = ref.current
@@ -155,10 +207,41 @@ export function HeadminPanel({ open, onClose }: { open: boolean; onClose: () => 
     if (open && !d.open) {
       d.showModal()
       setAnnounceDone(false)
+      setBadgeSaved(false)
       void load()
     }
     if (!open && d.open) d.close()
   }, [open, load])
+
+  const saveBadgeConfig = async (nextConfig: HeadAdminBadgeConfig) => {
+    setSavingBadge(true)
+    setError(null)
+    setBadgeSaved(false)
+    const normalized: HeadAdminBadgeConfig = {
+      label: nextConfig.label.trim().slice(0, 24),
+      icon: nextConfig.icon,
+      color: nextConfig.color,
+    }
+    try {
+      await setDoc(
+        doc(getDb(), 'config', 'headAdminBadge'),
+        {
+          ...normalized,
+          updatedBy: myId,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      )
+      await writeLog('HeadAdmin rozeti güncellendi', normalized.label || `ikon:${normalized.icon}`)
+      setBadgeDraft(normalized)
+      setBadgeSaved(true)
+      setTimeout(() => setBadgeSaved(false), 2500)
+    } catch (err) {
+      setError(authErrorMessage(err))
+    } finally {
+      setSavingBadge(false)
+    }
+  }
 
   const toggleBan = async (u: UserRow) => {
     setBusy(u.id)
@@ -284,6 +367,102 @@ export function HeadminPanel({ open, onClose }: { open: boolean; onClose: () => 
             <p className="text-sm">
               Kullanıcı: <strong>{stats.users}</strong> · Sunucu: <strong>{stats.servers}</strong>
             </p>
+          </Section>
+
+          <Section title="HeadAdmin Rozeti">
+            <p className="text-xs text-muted-foreground">
+              Rozet yazısını (boş bırakırsanız yalnızca ikon görünür), simgesini ve rengini özelleştirin.
+            </p>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-panel px-4 py-3">
+              <div className="flex flex-col gap-1">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Önizleme</span>
+                <div className="flex items-center gap-3">
+                  <HeadAdminBadge overrideConfig={badgeDraft} />
+                  <HeadAdminBadge overrideConfig={badgeDraft} compact />
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={savingBadge}
+                onClick={() => {
+                  setBadgeDraft(DEFAULT_HEAD_ADMIN_BADGE)
+                  void saveBadgeConfig(DEFAULT_HEAD_ADMIN_BADGE)
+                }}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs font-semibold hover:bg-accent disabled:opacity-50"
+              >
+                <RotateCcw className="size-3.5" aria-hidden="true" />
+                Varsayılan
+              </button>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="flex flex-col gap-1 text-xs font-medium">
+                Rozet metni (en fazla 24 karakter)
+                <input
+                  type="text"
+                  value={badgeDraft.label}
+                  onChange={(e) => setBadgeDraft((prev) => ({ ...prev, label: e.target.value.slice(0, 24) }))}
+                  maxLength={24}
+                  placeholder="ör. Head Admin, Kurucu veya boş"
+                  className="rounded-lg border border-border bg-input px-3 py-2 text-sm outline-none focus:border-primary"
+                />
+              </label>
+
+              <label className="flex flex-col gap-1 text-xs font-medium">
+                Rozet simgesi
+                <select
+                  value={badgeDraft.icon}
+                  onChange={(e) =>
+                    setBadgeDraft((prev) => ({ ...prev, icon: e.target.value as HeadAdminBadgeIcon }))
+                  }
+                  className="rounded-lg border border-border bg-input px-3 py-2 text-sm outline-none focus:border-primary"
+                >
+                  {iconOptions.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <span className="text-xs font-medium">Rozet rengi</span>
+              <div className="flex flex-wrap gap-2">
+                {colorOptions.map((c) => {
+                  const selected = badgeDraft.color === c.value
+                  return (
+                    <button
+                      key={c.value}
+                      type="button"
+                      onClick={() => setBadgeDraft((prev) => ({ ...prev, color: c.value }))}
+                      className={`inline-flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                        selected
+                          ? 'border-primary bg-primary/15 text-foreground'
+                          : 'border-border bg-panel text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      <span className={`size-2.5 rounded-full ${c.swatch}`} aria-hidden="true" />
+                      {c.label}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={savingBadge}
+                onClick={() => void saveBadgeConfig(badgeDraft)}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-primary px-3.5 py-2 text-sm font-semibold text-primary-foreground disabled:opacity-40"
+              >
+                <Save className="size-4" aria-hidden="true" />
+                {savingBadge ? 'Kaydediliyor...' : 'Rozeti Kaydet'}
+              </button>
+              {badgeSaved && <span className="text-xs font-semibold text-online">Kaydedildi</span>}
+            </div>
           </Section>
 
           <Section title="Duyuru Gönder">

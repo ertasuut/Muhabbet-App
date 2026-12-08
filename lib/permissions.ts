@@ -122,6 +122,46 @@ export function hasPermission(
   })
 }
 
+export type ServerSettingsTabId = 'overview' | 'roles' | 'emojis' | 'channels' | 'members'
+
+export function getAccessibleServerTabs(
+  server: Server | undefined,
+  uid: string,
+  isHeadAdmin = false,
+): ServerSettingsTabId[] {
+  if (!server) return []
+  const tabs: ServerSettingsTabId[] = []
+
+  if (hasPermission(server, uid, 'manage_server', isHeadAdmin)) {
+    tabs.push('overview')
+  }
+  if (hasPermission(server, uid, 'manage_roles', isHeadAdmin)) {
+    tabs.push('roles')
+  }
+  if (isServerAdmin(server, uid, isHeadAdmin)) {
+    tabs.push('emojis')
+  }
+  if (hasPermission(server, uid, 'manage_channels', isHeadAdmin)) {
+    tabs.push('channels')
+  }
+  if (
+    hasPermission(server, uid, 'manage_roles', isHeadAdmin) ||
+    hasPermission(server, uid, 'kick_members', isHeadAdmin)
+  ) {
+    tabs.push('members')
+  }
+
+  return tabs
+}
+
+export function canAccessServerSettings(
+  server: Server | undefined,
+  uid: string,
+  isHeadAdmin = false,
+): boolean {
+  return getAccessibleServerTabs(server, uid, isHeadAdmin).length > 0
+}
+
 export function computeMemberPerms(
   members: string[],
   roles: Role[],

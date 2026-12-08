@@ -1,5 +1,11 @@
+'use client'
+
+import { useEffect } from 'react'
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import { ArrowRight, Hash, MessageCircle, Video } from 'lucide-react'
+import { firebaseConfigured } from '@/lib/firebase'
+import { useAuth } from '@/components/auth/auth-provider'
 
 const features = [
   { icon: Hash, title: 'Sunucular ve kanallar', text: 'Arkadaş grubun, kulübün ya da ekibin için kendi köşeni kur.' },
@@ -8,6 +14,15 @@ const features = [
 ]
 
 export default function HomePage() {
+  const { user, loading } = useAuth()
+  const router = useRouter()
+
+  useEffect(() => {
+    if (firebaseConfigured && !loading && user) {
+      router.replace('/channels')
+    }
+  }, [loading, user, router])
+
   return (
     <div className="relative flex min-h-dvh flex-col justify-between overflow-x-hidden bg-background text-foreground">
       <div
@@ -18,7 +33,6 @@ export default function HomePage() {
         <span className="text-2xl font-extrabold tracking-tight">
           Muhabbet<span className="text-primary">.</span>
         </span>
-        
       </header>
 
       <main className="relative flex flex-1 flex-col justify-center gap-6 px-6 py-4 md:flex-row md:items-center md:justify-between md:px-12">

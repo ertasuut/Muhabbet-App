@@ -17,6 +17,7 @@ import { authErrorMessage } from '@/components/auth/auth-provider'
 import { useChat, useMessages, useServerEmojis, useUsers, type Conversation } from './store'
 import { UserAvatar } from './user-avatar'
 import { HeadAdminBadge } from './head-admin-badge'
+import { OWNER_BADGE_HEX, OwnerBadge, useOwnerBadgeConfig } from './owner-badge'
 
 const timeFmt = new Intl.DateTimeFormat('tr-TR', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Istanbul' })
 const dateFmt = new Intl.DateTimeFormat('tr-TR', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Europe/Istanbul' })
@@ -240,6 +241,9 @@ function MessageRow({
   author,
   replyAuthor,
   topRole,
+  serverId,
+  isOwner,
+  ownerNameColor,
   myId,
   grouped,
   compact,
@@ -261,6 +265,9 @@ function MessageRow({
   author?: UserProfile
   replyAuthor?: UserProfile
   topRole?: Role
+  serverId?: string
+  isOwner: boolean
+  ownerNameColor?: string
   myId: string
   grouped: boolean
   compact: boolean
@@ -276,7 +283,11 @@ function MessageRow({
 }) {
   const rowRef = useRef<HTMLLIElement>(null)
   const [openBelow, setOpenBelow] = useState(false)
-  const displayColor = topRole?.color ?? author?.color
+  const displayColor = topRole?.color ?? (isOwner ? ownerNameColor : undefined) ?? author?.color
+  const isDuplicateOwnerRole =
+    isOwner &&
+    topRole &&
+    ['kurucu', 'owner'].includes(topRole.name.trim().toLocaleLowerCase('tr'))
 
   const confirmAndDelete = () => {
     onCloseActions()
@@ -384,6 +395,7 @@ function MessageRow({
               <span className="mr-1.5 inline-flex items-center gap-1 font-semibold" style={{ color: displayColor }}>
                 {author?.name ?? '...'}
                 {author?.isHeadAdmin && <HeadAdminBadge compact />}
+                {isOwner && serverId && <OwnerBadge serverId={serverId} compact />}
                 :
               </span>
               {message.content}
@@ -425,7 +437,8 @@ function MessageRow({
               {author?.name ?? '...'}
             </span>
             {author?.isHeadAdmin && <HeadAdminBadge compact />}
-            {topRole && <RoleBadge role={topRole} />}
+            {isOwner && serverId && <OwnerBadge serverId={serverId} compact />}
+            {topRole && !isDuplicateOwnerRole && <RoleBadge role={topRole} />}
             <time dateTime={new Date(message.ts).toISOString()} className="text-xs text-muted-foreground">
               {dateFmt.format(message.ts)} {timeFmt.format(message.ts)}
             </time>
@@ -552,6 +565,7 @@ export function ChatView({ conversation, title }: { conversation: Conversation; 
   const { list, loaded } = useMessages(conversation)
   const isChannel = conversation.kind === 'channel'
   const server = isChannel ? servers.find((s) => s.id === conversation.serverId) : undefined
+  const ownerBadgeConfig = useOwnerBadgeConfig(server?.id)
   const serverEmojis = useServerEmojis(isChannel ? conversation.serverId : undefined)
   const emojiMap = useMemo(() => new Map(serverEmojis.map((e) => [e.id, e])), [serverEmojis])
 
@@ -722,6 +736,9 @@ export function ChatView({ conversation, title }: { conversation: Conversation; 
                   author={users[msg.authorId]}
                   replyAuthor={msg.replyTo ? users[msg.replyTo.authorId] : undefined}
                   topRole={getTopRole(server, msg.authorId)}
+                  serverId={server?.id}
+                  isOwner={!!server && msg.authorId === server.ownerId}
+                  ownerNameColor={OWNER_BADGE_HEX[ownerBadgeConfig.color]}
                   myId={me.id}
                   grouped={grouped}
                   compact={prefs.messageDensity === 'compact'}

@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState, type ComponentType } from 'react'
+import { useEffect, useMemo, useState, type ComponentType } from 'react'
 import {
   Bell,
   Hash,
@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { getAccessibleServerTabs, type ServerSettingsTabId } from '@/lib/permissions'
 import { useAuth } from '@/components/auth/auth-provider'
 import { useChat } from './store'
 import {
@@ -36,7 +37,6 @@ import {
 } from './settings-server-tabs'
 
 type UserTabId = 'account' | 'profile' | 'voice' | 'appearance' | 'notifications' | 'keybinds'
-type ServerTabId = 'overview' | 'roles' | 'emojis' | 'channels' | 'members'
 
 type NavItem<T extends string> = {
   id: T
@@ -54,7 +54,7 @@ const USER_ITEMS: NavItem<UserTabId>[] = [
   { id: 'keybinds', label: 'Erişilebilirlik ve Kısayollar', icon: Keyboard, section: 'Uygulama Ayarları' },
 ]
 
-const SERVER_ITEMS: NavItem<ServerTabId>[] = [
+const SERVER_ITEMS: NavItem<ServerSettingsTabId>[] = [
   { id: 'overview', label: 'Genel Bakış', icon: Settings, section: 'Sunucu Ayarları' },
   { id: 'roles', label: 'Roller', icon: Shield, section: 'Sunucu Ayarları' },
   { id: 'emojis', label: 'Emojiler', icon: SmilePlus, section: 'Sunucu Ayarları' },
@@ -63,10 +63,23 @@ const SERVER_ITEMS: NavItem<ServerTabId>[] = [
 ]
 
 export function SettingsModal() {
-  const { settings, openSettings, closeSettings, servers } = useChat()
+  const { me, settings, openSettings, closeSettings, servers } = useChat()
   const { signOut } = useAuth()
   const [userTab, setUserTab] = useState<UserTabId>('account')
-  const [serverTab, setServerTab] = useState<ServerTabId>('overview')
+  const [serverTab, setServerTab] = useState<ServerSettingsTabId>('overview')
+
+  const isUser = settings === 'user'
+  const server = settings && !isUser ? servers.find((s) => s.id === settings.serverId) : undefined
+
+  const allowedServerTabs = useMemo(
+    () => (server ? getAccessibleServerTabs(server, me.id, me.isHeadAdmin) : []),
+    [server, me.id, me.isHeadAdmin],
+  )
+
+  const visibleServerItems = useMemo(
+    () => SERVER_ITEMS.filter((item) => allowedServerTabs.includes(item.id)),
+    [allowedServerTabs],
+  )
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -86,22 +99,32 @@ export function SettingsModal() {
   }, [settings, openSettings, closeSettings])
 
   useEffect(() => {
-    if (settings === 'user') setUserTab('account')
-    else if (settings && typeof settings === 'object') setServerTab('overview')
-  }, [settings])
+    if (settings === 'user') {
+      setUserTab('account')
+      return
+    }
+    if (settings && typeof settings === 'object') {
+      if (allowedServerTabs.length === 0) {
+        closeSettings()
+      } else if (!allowedServerTabs.includes(serverTab)) {
+        setServerTab(allowedServerTabs[0])
+      }
+    }
+  }, [settings, allowedServerTabs, serverTab, closeSettings])
 
   if (!settings) return null
 
-  const isUser = settings === 'user'
-  const server = !isUser ? servers.find((s) => s.id === settings.serverId) : undefined
-
-  if (!isUser && !server) {
+  if (!isUser && (!server || visibleServerItems.length === 0)) {
     return null
   }
 
+  const activeServerTab: ServerSettingsTabId = allowedServerTabs.includes(serverTab)
+    ? serverTab
+    : (allowedServerTabs[0] ?? 'overview')
+
   const sections = isUser
     ? [...new Set(USER_ITEMS.map((i) => i.section))]
-    : [...new Set(SERVER_ITEMS.map((i) => i.section))]
+    : [...new Set(visibleServerItems.map((i) => i.section))]
 
   return (
     <div
@@ -147,9 +170,9 @@ export function SettingsModal() {
                 </button>
               )
             })
-          : SERVER_ITEMS.map((item) => {
+          : visibleServerItems.map((item) => {
               const Icon = item.icon
-              const active = serverTab === item.id
+              const active = activeServerTab === item.id
               return (
                 <button
                   key={item.id}
@@ -200,9 +223,9 @@ export function SettingsModal() {
                         </li>
                       )
                     })
-                  : SERVER_ITEMS.filter((i) => i.section === section).map((item) => {
+                  : visibleServerItems.filter((i) => i.section === section).map((item) => {
                       const Icon = item.icon
-                      const active = serverTab === item.id
+                      const active = activeServerTab === item.id
                       return (
                         <li key={item.id}>
                           <button
@@ -260,11 +283,11 @@ export function SettingsModal() {
             ) : (
               server && (
                 <>
-                  {serverTab === 'overview' && <ServerOverviewTab server={server} />}
-                  {serverTab === 'roles' && <ServerRolesTab server={server} />}
-                  {serverTab === 'emojis' && <ServerEmojisTab server={server} />}
-                  {serverTab === 'channels' && <ServerChannelsTab server={server} />}
-                  {serverTab === 'members' && <ServerMembersTab server={server} />}
+                  {activeServerTab === 'overview' && <ServerOverviewTab server={server} />}
+                  {activeServerTab === 'roles' && <ServerRolesTab server={server} />}
+                  {activeServerTab === 'emojis' && <ServerEmojisTab server={server} />}
+                  {activeServerTab === 'channels' && <ServerChannelsTab server={server} />}
+                  {activeServerTab === 'members' && <ServerMembersTab server={server} />}
                 </>
               )
             )}

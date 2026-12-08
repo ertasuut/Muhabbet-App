@@ -1,9 +1,9 @@
 'use client'
 
-import { useEffect, useId, useRef, useState } from 'react'
-import { AlertTriangle, Megaphone, MessageSquare, Trash2, X } from 'lucide-react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { AlertTriangle, CornerUpLeft, Megaphone, MessageSquare, Trash2, X } from 'lucide-react'
 import { useChat, useUsers } from './store'
-import { useNotifications } from './notifications'
+import { useNotifications, type ReplyNotification } from './notifications'
 import { UserAvatar } from './user-avatar'
 
 const fmt = (ms: number) =>
@@ -26,20 +26,27 @@ export function NotificationPanel({ open, onClose }: { open: boolean; onClose: (
   const id = useId()
   const [confirmClearAll, setConfirmClearAll] = useState(false)
 
-  const { openDm } = useChat()
+  const { openDm, openChannel } = useChat()
   const {
     dmItems,
+    replyItems,
     announcements,
     systemAlerts,
     markDmRead,
+    markReplyRead,
     markAllSeen,
     dismissDm,
+    dismissReply,
     dismissAnnouncement,
     dismissSystemAlert,
     clearAllNotifications,
   } = useNotifications()
 
-  const users = useUsers(dmItems.map((d) => d.partnerId))
+  const trackedUserIds = useMemo(
+    () => Array.from(new Set([...dmItems.map((d) => d.partnerId), ...replyItems.map((r) => r.authorId)])),
+    [dmItems, replyItems],
+  )
+  const users = useUsers(trackedUserIds)
 
   useEffect(() => {
     const d = ref.current
@@ -61,9 +68,24 @@ export function NotificationPanel({ open, onClose }: { open: boolean; onClose: (
     openDm(dmId)
   }
 
+  const openReplyNotification = (item: ReplyNotification) => {
+    markReplyRead(item.id)
+    onClose()
+    if (item.kind === 'channel' && item.serverId && item.channelId) {
+      openChannel(item.serverId, item.channelId)
+    } else if (item.kind === 'dm' && item.dmId) {
+      openDm(item.dmId)
+    }
+  }
+
   const handleDeleteDm = (e: React.MouseEvent, dmId: string) => {
     e.stopPropagation()
     dismissDm(dmId)
+  }
+
+  const handleDeleteReply = (e: React.MouseEvent, replyId: string) => {
+    e.stopPropagation()
+    dismissReply(replyId)
   }
 
   const handleDeleteAnnouncement = async (announcementId: string) => {
@@ -79,7 +101,8 @@ export function NotificationPanel({ open, onClose }: { open: boolean; onClose: (
     setConfirmClearAll(false)
   }
 
-  const isEmpty = dmItems.length === 0 && announcements.length === 0 && systemAlerts.length === 0
+  const isEmpty =
+    dmItems.length === 0 && replyItems.length === 0 && announcements.length === 0 && systemAlerts.length === 0
 
   return (
     <dialog
@@ -141,6 +164,60 @@ export function NotificationPanel({ open, onClose }: { open: boolean; onClose: (
 
         <div className="flex flex-col gap-6 overflow-y-auto px-5 py-4">
           {isEmpty && <p className="py-6 text-center text-sm text-muted-foreground">Şu an gösterilecek bir bildirim yok.</p>}
+
+          {replyItems.length > 0 && (
+            <Section icon={CornerUpLeft} title="Yanıtlar">
+              <ul className="flex flex-col gap-1">
+                {replyItems.map((r) => {
+                  const author = users[r.authorId]
+                  const sourceLabel =
+                    r.kind === 'channel'
+                      ? `${r.serverName ?? 'Sunucu'} · #${r.channelName ?? 'kanal'}`
+                      : 'Özel Mesaj'
+                  return (
+                    <li
+                      key={r.id}
+                      className="flex items-center gap-2 rounded-lg pr-1 hover:bg-accent/60"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => openReplyNotification(r)}
+                        className="flex min-w-0 flex-1 items-center gap-3 rounded-lg px-2 py-2 text-left"
+                      >
+                        <UserAvatar user={author} size="sm" />
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-center gap-1.5 text-sm font-semibold">
+                            <span className="truncate">{author?.name ?? 'Kullanıcı'}</span>
+                            <span className="shrink-0 rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                              {sourceLabel}
+                            </span>
+                          </span>
+                          <span className="block truncate text-xs text-foreground/85">{r.text || '(yanıt)'}</span>
+                          {r.replySnippet && (
+                            <span className="block truncate text-[11px] text-muted-foreground">
+                              Yanıtlanan: {r.replySnippet}
+                            </span>
+                          )}
+                        </span>
+                        <span className="shrink-0 text-[11px] text-muted-foreground">{fmt(r.ts)}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={(e) => handleDeleteReply(e, r.id)}
+                        aria-label="Yanıt bildirimini sil"
+                        title="Sil"
+                        className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border bg-background/80 px-2 py-1 text-xs font-medium text-dnd hover:bg-dnd hover:text-white"
+                      >
+                        <Trash2 className="size-3.5" aria-hidden="true" />
+                        <span>Sil</span>
+                      </button>
+                    </li>
+                  )
+                })}
+              </ul>
+            </Section>
+          )}
 
           {dmItems.length > 0 && (
             <Section icon={MessageSquare} title="Yeni Mesajlar">
