@@ -1,7 +1,7 @@
 'use client'
 
 import { useState } from 'react'
-import { Bell, Compass, MessageCircle, Plus } from 'lucide-react'
+import { Bell, MessageCircle, Plus } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useChat } from './store'
 import { useNotifications } from './notifications'
@@ -22,9 +22,7 @@ function RailButton({
   onClick?: () => void
   children: React.ReactNode
   color?: string
-  /** Varsa sunucu simgesi görseli; arka plan rengi ve baş harfin yerine tam kaplayacak şekilde gösterilir. */
   iconUrl?: string
-  /** Okunmamış bildirim göstergesi (küçük kırmızı nokta). */
   dot?: boolean
 }) {
   return (
@@ -63,14 +61,17 @@ function RailButton({
 }
 
 export function ServerRail() {
-  const { view, servers, openHome, openServer, createServer, joinServer } = useChat()
+  const { view, servers, openHome, openServer, createServer } = useChat()
   const { unreadCount } = useNotifications()
-  const [dialog, setDialog] = useState<'create' | 'join' | 'notifications' | null>(null)
+  const [dialog, setDialog] = useState<'create' | 'notifications' | null>(null)
 
   return (
     <nav aria-label="Sunucular" className="flex w-[72px] shrink-0 flex-col items-center gap-2 overflow-y-auto bg-rail py-3">
       <RailButton active={view.kind !== 'channel'} label="Özel Mesajlar" onClick={openHome} color="#f97316">
         <MessageCircle className="size-6" aria-hidden="true" />
+      </RailButton>
+      <RailButton label="Sunucu oluştur" color="#16a34a" onClick={() => setDialog('create')}>
+        <Plus className="size-6" aria-hidden="true" />
       </RailButton>
       <RailButton label="Bildirimler" onClick={() => setDialog('notifications')} color="#64748b" dot={unreadCount > 0}>
         <Bell className="size-6" aria-hidden="true" />
@@ -88,12 +89,6 @@ export function ServerRail() {
           {server.short}
         </RailButton>
       ))}
-      <RailButton label="Sunucu oluştur" color="#16a34a" onClick={() => setDialog('create')}>
-        <Plus className="size-6" aria-hidden="true" />
-      </RailButton>
-      <RailButton label="Davet koduyla katıl" color="#16a34a" onClick={() => setDialog('join')}>
-        <Compass className="size-6" aria-hidden="true" />
-      </RailButton>
 
       <FormDialog
         open={dialog === 'create'}
@@ -103,15 +98,6 @@ export function ServerRail() {
         fields={[{ name: 'name', label: 'Sunucu adı', placeholder: 'Çay Ocağı' }]}
         submitLabel="Oluştur"
         onSubmit={({ name }) => createServer(name)}
-      />
-      <FormDialog
-        open={dialog === 'join'}
-        onClose={() => setDialog(null)}
-        title="Bir sunucuya katıl"
-        description="Arkadaşından aldığın davet kodunu yapıştır."
-        fields={[{ name: 'code', label: 'Davet kodu', placeholder: 'ör. 8fK2mQ...' }]}
-        submitLabel="Katıl"
-        onSubmit={({ code }) => joinServer(code)}
       />
       <NotificationPanel open={dialog === 'notifications'} onClose={() => setDialog(null)} />
     </nav>

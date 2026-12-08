@@ -567,14 +567,17 @@ export function HeadminPanel({ open, onClose }: { open: boolean; onClose: () => 
               )
             }
           >
-            <ul className="flex flex-col gap-1 text-sm">
+            <ul className="flex flex-col gap-1.5 text-sm">
               {logs.map((l) => (
-                <li key={l.id} className="group flex items-center justify-between gap-2 rounded-md px-1 py-0.5 hover:bg-accent/40">
-                  <span className="min-w-0 truncate">
+                <li
+                  key={l.id}
+                  className="group flex items-start justify-between gap-3 rounded-lg border border-border/60 bg-panel/50 px-3 py-2 hover:bg-accent/40"
+                >
+                  <p className="flex-1 whitespace-normal break-words leading-relaxed">
                     <span className="text-muted-foreground">{fmt(l.at)} · </span>
-                    {l.action}
+                    <span>{l.action}</span>
                     {l.target && <span className="text-muted-foreground"> · {l.target}</span>}
-                  </span>
+                  </p>
                   <button
                     type="button"
                     disabled={busy === l.id || busy === 'clear-logs'}
@@ -584,7 +587,7 @@ export function HeadminPanel({ open, onClose }: { open: boolean; onClose: () => 
                     }}
                     aria-label="Kaydı sil"
                     title="Kaydı sil"
-                    className="shrink-0 cursor-pointer rounded p-1.5 text-muted-foreground opacity-70 hover:text-dnd hover:opacity-100 disabled:opacity-40"
+                    className="mt-0.5 shrink-0 cursor-pointer rounded p-1.5 text-muted-foreground opacity-70 hover:text-dnd hover:opacity-100 disabled:opacity-40"
                   >
                     <Trash2 className="pointer-events-none size-3.5" aria-hidden="true" />
                   </button>

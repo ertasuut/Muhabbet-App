@@ -9,6 +9,7 @@ import {
   Hash,
   Pencil,
   Plus,
+  RefreshCw,
   RotateCcw,
   Save,
   Shield,
@@ -59,7 +60,7 @@ const ownerColorOptions: { value: OwnerBadgeColor; label: string; swatch: string
 ]
 
 export function ServerOverviewTab({ server }: { server: Server }) {
-  const { me, updateServer, deleteServer } = useChat()
+  const { me, updateServer, deleteServer, createInviteCode } = useChat()
   const canDeleteServer = server.ownerId === me.id || !!me.isHeadAdmin
   const canManageServer = hasPermission(server, me.id, 'manage_server', me.isHeadAdmin)
   const [name, setName] = useState(server.name)
@@ -68,6 +69,9 @@ export function ServerOverviewTab({ server }: { server: Server }) {
   const [error, setError] = useState<string | null>(null)
   const [imageError, setImageError] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
+  const [inviteCode, setInviteCode] = useState<string | null>(null)
+  const [generatingInvite, setGeneratingInvite] = useState(false)
+  const [inviteError, setInviteError] = useState<string | null>(null)
   const [confirmName, setConfirmName] = useState('')
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
@@ -75,6 +79,8 @@ export function ServerOverviewTab({ server }: { server: Server }) {
   useEffect(() => {
     setName(server.name)
     setColor(server.color)
+    setInviteCode(null)
+    setInviteError(null)
   }, [server.id, server.name, server.color])
 
   const dirty = canManageServer && (name.trim() !== server.name || color !== server.color)
@@ -88,6 +94,20 @@ export function ServerOverviewTab({ server }: { server: Server }) {
       setError(authErrorMessage(err))
     } finally {
       setSaving(false)
+    }
+  }
+
+  const handleGenerateInvite = async () => {
+    setGeneratingInvite(true)
+    setInviteError(null)
+    setCopied(false)
+    try {
+      const nextCode = await createInviteCode(server.id)
+      setInviteCode(nextCode)
+    } catch (err) {
+      setInviteError(authErrorMessage(err))
+    } finally {
+      setGeneratingInvite(false)
     }
   }
 
@@ -186,23 +206,43 @@ export function ServerOverviewTab({ server }: { server: Server }) {
       </SettingsCard>
 
       <SettingsCard className="mt-5">
-        <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Davet Kodu</p>
-        <p className="mt-1 text-xs text-muted-foreground">Bu kodu arkadaşlarınla paylaşarak sunucuya katılmalarını sağlayabilirsin.</p>
-        <div className="mt-3 flex items-center gap-2">
-          <code className="flex-1 truncate rounded-lg border border-border bg-panel px-3 py-2 font-mono text-sm">{server.id}</code>
+        <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Kişisel Davet Kodu</p>
+        <p className="mt-1 text-xs text-muted-foreground">
+          Sana özel bir davet kodu üret. Her yeni kod oluşturduğunda önceki kodun geçersiz olur ve bu kodla katılanlar Head Admin loguna kaydedilir.
+        </p>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <code className="min-w-40 flex-1 truncate rounded-lg border border-border bg-panel px-3 py-2 font-mono text-sm">
+            {inviteCode ?? 'Henüz kod oluşturulmadı'}
+          </code>
           <button
             type="button"
-            onClick={async () => {
-              await navigator.clipboard?.writeText(server.id).catch(() => {})
-              setCopied(true)
-              setTimeout(() => setCopied(false), 1500)
-            }}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-2 text-sm font-semibold text-primary-foreground"
+            disabled={generatingInvite}
+            onClick={() => void handleGenerateInvite()}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-primary px-3.5 py-2 text-sm font-semibold text-primary-foreground disabled:opacity-40"
           >
-            {copied ? <Check className="size-4" aria-hidden="true" /> : <Copy className="size-4" aria-hidden="true" />}
-            {copied ? 'Kopyalandı' : 'Kopyala'}
+            <RefreshCw className={cn('size-4', generatingInvite && 'animate-spin')} aria-hidden="true" />
+            {generatingInvite ? 'Oluşturuluyor...' : inviteCode ? 'Yeni Kod Üret' : 'Kod Oluştur'}
           </button>
+          {inviteCode && (
+            <button
+              type="button"
+              onClick={async () => {
+                await navigator.clipboard?.writeText(inviteCode).catch(() => {})
+                setCopied(true)
+                setTimeout(() => setCopied(false), 1500)
+              }}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-secondary px-3.5 py-2 text-sm font-semibold text-secondary-foreground hover:bg-accent"
+            >
+              {copied ? <Check className="size-4" aria-hidden="true" /> : <Copy className="size-4" aria-hidden="true" />}
+              {copied ? 'Kopyalandı' : 'Kopyala'}
+            </button>
+          )}
         </div>
+        {inviteError && (
+          <p role="alert" className="mt-2 text-xs text-dnd">
+            {inviteError}
+          </p>
+        )}
       </SettingsCard>
 
       {canDeleteServer && (

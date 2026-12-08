@@ -82,6 +82,7 @@ type ChatContextValue = {
   toggleReaction: (conversation: Conversation, messageId: string, emoji: string, hasReacted: boolean) => Promise<void>
   deleteMessage: (conversation: Conversation, messageId: string) => Promise<void>
   createServer: (name: string) => Promise<void>
+  createInviteCode: (serverId: string) => Promise<string>
   joinServer: (code: string) => Promise<void>
   updateServer: (serverId: string, data: { name?: string; color?: string; iconUrl?: string; bannerUrl?: string }) => Promise<void>
   addServerEmoji: (serverId: string, name: string, file: File) => Promise<void>
@@ -109,6 +110,23 @@ type ChatContextValue = {
 }
 
 const ChatContext = createContext<ChatContextValue | null>(null)
+
+function generateUniqueInviteCode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'
+  let code = ''
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    const arr = new Uint32Array(10)
+    crypto.getRandomValues(arr)
+    for (let i = 0; i < 10; i++) {
+      code += chars[arr[i] % chars.length]
+    }
+  } else {
+    for (let i = 0; i < 10; i++) {
+      code += chars[Math.floor(Math.random() * chars.length)]
+    }
+  }
+  return code
+}
 
 function parseServerDoc(id: string, data: Record<string, unknown>): Server {
   return {
@@ -446,20 +464,98 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     [uid],
   )
 
+  const createInviteCode = useCallback(
+    async (serverId: string) => {
+      const db = getDb()
+      const existingSnap = await getDocs(
+        query(collection(db, 'invites'), where('serverId', '==', serverId), where('inviterUid', '==', uid)),
+      )
+      for (const oldDoc of existingSnap.docs) {
+        await deleteDoc(oldDoc.ref).catch(() => {})
+      }
+
+      let code = generateUniqueInviteCode()
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const candidateRef = doc(db, 'invites', code)
+        const snap = await getDoc(candidateRef)
+        if (!snap.exists()) {
+          await setDoc(candidateRef, {
+            serverId,
+            inviterUid: uid,
+            inviterName: me.name,
+            inviterHandle: me.handle,
+            createdAt: serverTimestamp(),
+          })
+          return code
+        }
+        code = generateUniqueInviteCode()
+      }
+      throw new Error('Davet kodu oluşturulamadı, tekrar dene.')
+    },
+    [uid, me.name, me.handle],
+  )
+
   const joinServer = useCallback(
     async (code: string) => {
-      const id = code.trim()
-      if (!id || id.includes('/')) throw new Error('Geçerli bir davet kodu gir.')
+      const cleanCode = code.trim()
+      if (!cleanCode || cleanCode.includes('/')) throw new Error('Geçerli bir davet kodu gir.')
+      const db = getDb()
+      const inviteSnap = await getDoc(doc(db, 'invites', cleanCode))
+      if (!inviteSnap.exists()) {
+        throw new Error('Bu davet kodu geçersiz veya süresi dolmuş.')
+      }
+
+      const inviteData = inviteSnap.data() as {
+        serverId?: string
+        inviterUid?: string
+        inviterName?: string
+        inviterHandle?: string
+      }
+      const targetServerId = String(inviteData.serverId ?? '')
+      if (!targetServerId) {
+        throw new Error('Bu davet kodu geçersiz.')
+      }
+
+      const alreadyMember = serversRef.current.some(
+        (s) => s.id === targetServerId && Array.isArray(s.members) && s.members.includes(uid),
+      )
+
       try {
-        await updateDoc(doc(getDb(), 'servers', id), { members: arrayUnion(uid) })
+        await updateDoc(doc(db, 'servers', targetServerId), { members: arrayUnion(uid) })
       } catch (err) {
         const c = (err as { code?: string }).code
-        if (c === 'not-found' || c === 'permission-denied') throw new Error('Bu davet kodu geçersiz.')
+        if (c === 'not-found') throw new Error('Davetin bağlı olduğu sunucu bulunamadı.')
+        if (c === 'permission-denied') throw new Error('Bu işlem için yetkin yok. Firestore kurallarını kontrol et.')
         throw err
       }
-      setView({ kind: 'channel', serverId: id, channelId: null })
+
+      if (!alreadyMember) {
+        let serverNameText = targetServerId
+        try {
+          const serverSnap = await getDoc(doc(db, 'servers', targetServerId))
+          if (serverSnap.exists()) {
+            serverNameText = String((serverSnap.data() as { name?: string }).name ?? targetServerId)
+          }
+        } catch {
+          // Log kaydında sunucu adı okunamazsa targetServerId kullanılır
+        }
+
+        const inviterText = inviteData.inviterName
+          ? `${inviteData.inviterName}${inviteData.inviterHandle ? ` (@${inviteData.inviterHandle})` : ''}`
+          : inviteData.inviterUid || 'Bilinmiyor'
+        const joinedUserText = `${me.name} (@${me.handle})`
+
+        await addDoc(collection(db, 'auditLogs'), {
+          by: uid,
+          action: `${joinedUserText}, ${inviterText} davetiyle sunucuya katıldı`,
+          target: `${serverNameText} [Kod: ${cleanCode}]`,
+          at: serverTimestamp(),
+        }).catch(() => {})
+      }
+
+      setView({ kind: 'channel', serverId: targetServerId, channelId: null })
     },
-    [uid],
+    [uid, me.name, me.handle],
   )
 
   const createChannel = useCallback(async (serverId: string, name: string, type: Channel['type']) => {
@@ -731,6 +827,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       toggleReaction,
       deleteMessage,
       createServer,
+      createInviteCode,
       joinServer,
       updateServer,
       addServerEmoji,
@@ -774,6 +871,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       toggleReaction,
       deleteMessage,
       createServer,
+      createInviteCode,
       joinServer,
       updateServer,
       addServerEmoji,

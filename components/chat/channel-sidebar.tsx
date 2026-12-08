@@ -4,6 +4,7 @@ import { useState, type CSSProperties } from 'react'
 import {
   Check,
   ChevronDown,
+  Compass,
   Copy,
   Hash,
   Headphones,
@@ -170,10 +171,12 @@ function SidebarRoleBadge({ item }: { item: SidebarRoleBadgeItem }) {
 }
 
 function ServerMenu({ serverId }: { serverId: string }) {
-  const { servers, me, createChannel, openSettings } = useChat()
+  const { servers, me, createChannel, createInviteCode, openSettings } = useChat()
   const server = servers.find((s) => s.id === serverId)
   const [open, setOpen] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [creatingCode, setCreatingCode] = useState(false)
+  const [latestCode, setLatestCode] = useState<string | null>(null)
   const [dialog, setDialog] = useState(false)
   if (!server) return <header className="h-12 shrink-0 border-b border-border" />
   const canManageChannels = hasPermission(server, me.id, 'manage_channels', me.isHeadAdmin)
@@ -194,16 +197,28 @@ function ServerMenu({ serverId }: { serverId: string }) {
         <div className="absolute inset-x-2 top-14 z-20 flex flex-col gap-0.5 rounded-lg border border-border bg-rail p-1.5 shadow-xl">
           <button
             type="button"
+            disabled={creatingCode}
             onClick={async () => {
-              await navigator.clipboard?.writeText(server.id).catch(() => {})
-              setCopied(true)
-              setTimeout(() => setCopied(false), 1500)
+              setCreatingCode(true)
+              try {
+                const nextCode = await createInviteCode(server.id)
+                setLatestCode(nextCode)
+                await navigator.clipboard?.writeText(nextCode).catch(() => {})
+                setCopied(true)
+                setTimeout(() => setCopied(false), 1500)
+              } finally {
+                setCreatingCode(false)
+              }
             }}
-            className="flex items-center justify-between rounded-md px-2 py-2 text-left text-sm text-primary hover:bg-primary hover:text-primary-foreground"
+            className="flex items-center justify-between rounded-md px-2 py-2 text-left text-sm text-primary hover:bg-primary hover:text-primary-foreground disabled:opacity-50"
           >
             <span className="min-w-0">
-              <span className="block font-medium">{copied ? 'Kopyalandı' : 'Davet kodunu kopyala'}</span>
-              <span className="block truncate font-mono text-xs opacity-70">{server.id}</span>
+              <span className="block font-medium">
+                {creatingCode ? 'Yeni kod üretiliyor...' : copied ? 'Yeni kod kopyalandı' : 'Yeni davet kodu üret ve kopyala'}
+              </span>
+              <span className="block truncate font-mono text-xs opacity-70">
+                {latestCode ?? 'Her tıklamada değişir'}
+              </span>
             </span>
             {copied ? <Check className="size-4 shrink-0" aria-hidden="true" /> : <Copy className="size-4 shrink-0" aria-hidden="true" />}
           </button>
@@ -333,9 +348,10 @@ function ServerChannels({ serverId }: { serverId: string }) {
 }
 
 function DirectMessageList() {
-  const { me, view, dms, openHome, openDm, startDm } = useChat()
+  const { me, view, dms, openHome, openDm, startDm, joinServer } = useChat()
   const users = useUsers(dms.map((d) => dmPartner(d, me.id)))
   const [dialog, setDialog] = useState(false)
+  const [joinDialog, setJoinDialog] = useState(false)
 
   return (
     <>
@@ -349,18 +365,28 @@ function DirectMessageList() {
         </button>
       </div>
       <div className="flex-1 overflow-y-auto px-2 py-3">
-        <button
-          type="button"
-          onClick={openHome}
-          aria-current={view.kind === 'home' ? 'page' : undefined}
-          className={cn(
-            'mb-4 flex w-full items-center gap-3 rounded-md px-2 py-2.5 font-medium transition-colors',
-            view.kind === 'home' ? 'bg-accent text-foreground' : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
-          )}
-        >
-          <Users className="size-5" aria-hidden="true" />
-          Arkadaşlar
-        </button>
+        <div className="mb-4 flex flex-col gap-0.5">
+          <button
+            type="button"
+            onClick={() => setJoinDialog(true)}
+            className="flex w-full items-center gap-3 rounded-md px-2 py-2.5 text-left font-medium text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
+          >
+            <Compass className="size-5 shrink-0" aria-hidden="true" />
+            <span className="leading-snug">Davet kodu ile bir sunucuya katıl</span>
+          </button>
+          <button
+            type="button"
+            onClick={openHome}
+            aria-current={view.kind === 'home' ? 'page' : undefined}
+            className={cn(
+              'flex w-full items-center gap-3 rounded-md px-2 py-2.5 font-medium transition-colors',
+              view.kind === 'home' ? 'bg-accent text-foreground' : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+            )}
+          >
+            <Users className="size-5 shrink-0" aria-hidden="true" />
+            Arkadaşlar
+          </button>
+        </div>
         <div className="mb-1 flex items-center justify-between px-2">
           <h3 className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Özel Mesajlar</h3>
           <button
@@ -407,6 +433,15 @@ function DirectMessageList() {
         fields={[{ name: 'handle', label: 'Kullanıcı adı', placeholder: '@kullaniciadi' }]}
         submitLabel="Mesaj gönder"
         onSubmit={({ handle }) => startDm(handle)}
+      />
+      <FormDialog
+        open={joinDialog}
+        onClose={() => setJoinDialog(false)}
+        title="Bir sunucuya katıl"
+        description="Arkadaşından aldığın kişisel davet kodunu yapıştır."
+        fields={[{ name: 'code', label: 'Davet kodu', placeholder: 'ör. aB3k9Lm2Xp' }]}
+        submitLabel="Katıl"
+        onSubmit={({ code }) => joinServer(code)}
       />
     </>
   )
