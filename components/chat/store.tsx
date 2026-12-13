@@ -77,11 +77,17 @@ type ChatContextValue = {
   serversLoaded: boolean
   channels: Channel[]
   dms: DirectMessage[]
+  /** Sohbeti silinmiş olanlar dahil tüm DM kayıtları (arkadaş listesi için). */
+  allDms: DirectMessage[]
   users: Record<string, UserProfile>
   ensureUsers: (ids: string[]) => void
   sendMessage: (conversation: Conversation, content: string, replyTo?: MessageReplyRef) => Promise<void>
   toggleReaction: (conversation: Conversation, messageId: string, emoji: string, hasReacted: boolean) => Promise<void>
   deleteMessage: (conversation: Conversation, messageId: string) => Promise<void>
+  /** Sohbeti yalnızca benim tarafımda siler; karşı tarafın geçmişi etkilenmez. */
+  deleteDmConversation: (dmId: string) => Promise<void>
+  /** dmId -> o sohbetin bende silindiği son mesaj zamanı (ms). */
+  dmClears: Record<string, number>
   createServer: (name: string) => Promise<void>
   createInviteCode: (serverId: string) => Promise<string>
   joinServer: (code: string) => Promise<void>
@@ -169,6 +175,33 @@ export function dmPartner(dm: DirectMessage, myId: string) {
   return dm.members.find((m) => m !== myId) ?? myId
 }
 
+const DM_CLEARS_KEY = 'muhabbet.dmClears.v1'
+
+function readDmClears(): Record<string, number> {
+  if (typeof window === 'undefined') return {}
+  try {
+    const raw = window.localStorage.getItem(DM_CLEARS_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    const out: Record<string, number> = {}
+    for (const [dmId, value] of Object.entries(parsed)) {
+      const n = Number(value)
+      if (dmId && Number.isFinite(n) && n > 0) out[dmId] = n
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+function writeDmClears(map: Record<string, number>) {
+  try {
+    window.localStorage.setItem(DM_CLEARS_KEY, JSON.stringify(map))
+  } catch {
+    // Depolama kapalıysa sessizce geç.
+  }
+}
+
 export function ChatProvider({ children }: { children: ReactNode }) {
   const { profile } = useAuth()
   const { prefs } = useUserSettings()
@@ -182,6 +215,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [serversLoaded, setServersLoaded] = useState(false)
   const [channelState, setChannelState] = useState<{ serverId: string | null; list: Channel[] }>({ serverId: null, list: [] })
   const [dms, setDms] = useState<DirectMessage[]>([])
+  const [dmClears, setDmClears] = useState<Record<string, number>>(() => readDmClears())
   const [users, setUsers] = useState<Record<string, UserProfile>>({})
   const [voice, setVoice] = useState<VoiceState>(null)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
@@ -239,6 +273,34 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       )
     })
   }, [uid])
+
+  // Cihazlar arası senkron: sohbet temizleme zamanları kullanıcı dokümanının
+  // alt koleksiyonunda tutulur; yereldeki değerle en büyüğü kullanılır.
+  useEffect(() => {
+    if (!uid) return
+    return onSnapshot(
+      collection(getDb(), 'users', uid, 'dmClears'),
+      (snap) => {
+        if (snap.empty) return
+        setDmClears((prev) => {
+          const next = { ...prev }
+          for (const d of snap.docs) {
+            const value = Number(d.data().clearedThrough)
+            if (Number.isFinite(value) && value > 0) next[d.id] = Math.max(next[d.id] ?? 0, value)
+          }
+          writeDmClears(next)
+          return next
+        })
+      },
+      () => {},
+    )
+  }, [uid])
+
+  // Bende silinmiş (son mesajı temizleme anından eski) sohbetleri listeden düşür.
+  const visibleDms = useMemo(
+    () => dms.filter((d) => d.updatedAt > (dmClears[d.id] ?? 0)),
+    [dms, dmClears],
+  )
 
   const activeServerId = view.kind === 'channel' ? view.serverId : null
 
@@ -449,7 +511,25 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   )
 
   const deleteMessage = useCallback(async (conversation: Conversation, messageId: string) => {
-    await deleteDoc(doc(getDb(), messagesPath(conversation), messageId))
+    const db = getDb()
+    await deleteDoc(doc(db, messagesPath(conversation), messageId))
+    if (conversation.kind !== 'dm') return
+
+    // "Herkes için sil" sonrası karşı tarafın bildirim panelinde silinen metin
+    // kalmasın: DM dokümanındaki son mesaj özetini kalan en yeni mesaja göre
+    // tazele, hiç mesaj kalmadıysa özeti boşalt.
+    try {
+      const snap = await getDocs(query(collection(db, messagesPath(conversation)), orderBy('ts'), limitToLast(1)))
+      const latest = snap.docs[0]?.data()
+      const next: { lastMessageText: string; lastMessageAuthorId: string; updatedAt?: unknown } = {
+        lastMessageText: latest ? String(latest.content ?? '').slice(0, 160) : '',
+        lastMessageAuthorId: latest ? String(latest.authorId ?? '') : '',
+      }
+      if (latest?.ts) next.updatedAt = latest.ts
+      await updateDoc(doc(db, 'dms', conversation.dmId), next)
+    } catch {
+      // Önizleme tazelenemezse silme işlemi yine de geçerli.
+    }
   }, [])
 
   const createServer = useCallback(
@@ -944,6 +1024,37 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     [uid],
   )
 
+  // "Sohbeti sil": yalnızca benim tarafımda geçmişi temizler. Karşı tarafın
+  // mesajları silinmez; DM dokümanına da dokunulmaz. Yeni mesaj gelirse sohbet
+  // yeniden görünür ve sadece o andan sonraki mesajlar listelenir.
+  const deleteDmConversation = useCallback(
+    async (dmId: string) => {
+      const dm = dms.find((d) => d.id === dmId)
+      const cut = dm && dm.updatedAt > 0 ? dm.updatedAt : Date.now()
+      setDmClears((prev) => {
+        const next = { ...prev, [dmId]: Math.max(prev[dmId] ?? 0, cut) }
+        writeDmClears(next)
+        return next
+      })
+      setView((current) => (current.kind === 'dm' && current.dmId === dmId ? { kind: 'home' } : current))
+      setMobileNavOpen(false)
+      try {
+        await setDoc(doc(getDb(), 'users', uid, 'dmClears', dmId), {
+          clearedThrough: cut,
+          clearedAt: serverTimestamp(),
+        })
+      } catch {
+        // Sunucuya yazılamazsa yerel temizlik yine de geçerli.
+      }
+      try {
+        window.dispatchEvent(new Event('muhabbet:notif-sync'))
+      } catch {
+        // SSR güvenliği
+      }
+    },
+    [dms, uid],
+  )
+
   const leaveVoice = useCallback(async () => {
     const current = voiceRef.current
     if (!current) return
@@ -1024,12 +1135,15 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       servers,
       serversLoaded,
       channels,
-      dms,
+      dms: visibleDms,
+      allDms: dms,
+      dmClears,
       users: { ...users, [me.id]: me },
       ensureUsers,
       sendMessage,
       toggleReaction,
       deleteMessage,
+      deleteDmConversation,
       createServer,
       createInviteCode,
       joinServer,
@@ -1073,12 +1187,15 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       servers,
       serversLoaded,
       channels,
+      visibleDms,
       dms,
+      dmClears,
       users,
       ensureUsers,
       sendMessage,
       toggleReaction,
       deleteMessage,
+      deleteDmConversation,
       createServer,
       createInviteCode,
       joinServer,
@@ -1098,6 +1215,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       createChannel,
       deleteChannel,
       startDm,
+      deleteDmConversation,
       voice,
       joinVoice,
       leaveVoice,

@@ -5,6 +5,12 @@ import { Check, Eye, EyeOff, Mic, MicOff, Monitor, Moon, Sun, Volume2 } from 'lu
 import { cn } from '@/lib/utils'
 import { AVATAR_COLORS, statusLabel, type Status } from '@/lib/types'
 import { playCueSound, useUserSettings, type AppTheme, type FontSizeOption, type MessageDensity } from '@/lib/settings'
+import {
+  describeNotifyResult,
+  readNotifyDebug,
+  showDesktopNotification,
+  type DesktopNotifyResult,
+} from '@/lib/desktop-notify'
 import { authErrorMessage, useAuth } from '@/components/auth/auth-provider'
 import { useChat } from './store'
 import { UserAvatar } from './user-avatar'
@@ -79,7 +85,7 @@ export function AccountTab() {
         <div className="px-5 pb-5">
           <div className="-mt-10 mb-4 flex flex-wrap items-end justify-between gap-3">
             <div className="relative rounded-full bg-card p-1.5">
-              <UserAvatar user={{ ...me, status }} size="xl" ringClass="ring-card" />
+              <UserAvatar user={{ ...me, status }} size="xl" ringClass="ring-card" interactive={false} />
               <ImageUploadOverlay label="Profil fotoğrafı yükle" rounded="full" onPick={setAvatarImage} />
             </div>
             {savedNotice && (
@@ -661,6 +667,34 @@ export function NotificationsTab() {
     if (result === 'granted') updatePrefs({ desktopNotifications: true })
   }
 
+  // Tanılama: tarayıcı/izin/ayar zincirinin neresinde takıldığını görmek için anında bildirim gönderir.
+  const [testResult, setTestResult] = useState<DesktopNotifyResult | null>(null)
+
+  useEffect(() => {
+    setTestResult(readNotifyDebug())
+  }, [])
+
+  const sendTestNotification = async () => {
+    if (typeof Notification === 'undefined') {
+      setTestResult({ ts: Date.now(), channel: 'unsupported', detail: 'Bu tarayıcıda Notification API yok.' })
+      return
+    }
+    let permission = Notification.permission
+    if (permission !== 'granted') permission = await Notification.requestPermission()
+    setPermState(permission)
+    if (permission !== 'granted') {
+      setTestResult({ ts: Date.now(), channel: 'permission', detail: `Bildirim izni: ${permission}` })
+      return
+    }
+    updatePrefs({ desktopNotifications: true })
+    const result = await showDesktopNotification('Muhabbet', {
+      body: 'Masaüstü bildirimleri çalışıyor. Bu bildirimi görüyorsan tarayıcı izni tamam.',
+      tag: 'muhabbet-test',
+      data: { action: 'test' },
+    })
+    setTestResult(result)
+  }
+
   return (
     <div>
       <SectionTitle title="Bildirimler" description="Sesli oda uyarı seslerini ve masaüstü bildirim tercihlerini yönet." />
@@ -692,14 +726,32 @@ export function NotificationsTab() {
           description={
             permState === 'denied'
               ? 'Tarayıcı bildirim izni engellenmiş. Tarayıcı site ayarlarından izin verebilirsin.'
-              : 'Uygulama arka plandayken yeni mesaj bildirimleri al.'
+              : permState !== 'granted'
+                ? 'Bildirim izni henüz verilmemiş. Ayarı aç ya da "Test Et" ile izin iste.'
+                : 'Sekme arka planda ya da pencere odakta değilken özel mesajlar ve mesajlarına gelen yanıtlar için bildirim al. Site kapalıyken çalışmaz.'
           }
         >
-          <ToggleSwitch
-            label="Masaüstü Bildirimleri"
-            checked={prefs.desktopNotifications && permState === 'granted'}
-            onChange={toggleDesktop}
-          />
+          <div className="flex flex-col items-end gap-1">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={sendTestNotification}
+                className="inline-flex items-center gap-1 rounded-md bg-secondary px-2.5 py-1 text-xs font-medium text-secondary-foreground hover:bg-accent"
+              >
+                Test Et
+              </button>
+              <ToggleSwitch
+                label="Masaüstü Bildirimleri"
+                checked={prefs.desktopNotifications && permState === 'granted'}
+                onChange={toggleDesktop}
+              />
+            </div>
+            {testResult && (
+              <p className="max-w-[22rem] text-right text-[11px] leading-tight text-muted-foreground">
+                {describeNotifyResult(testResult)}
+              </p>
+            )}
+          </div>
         </SettingRow>
       </SettingsCard>
     </div>

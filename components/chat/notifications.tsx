@@ -14,9 +14,11 @@ import {
   serverTimestamp,
   setDoc,
 } from 'firebase/firestore'
+import { closeDesktopNotifications, showDesktopNotification, warmUpNotificationWorker, type NotifyAction } from '@/lib/desktop-notify'
 import { getDb } from '@/lib/firebase'
+import { useUserSettings } from '@/lib/settings'
 import { toMillis, type MessageReplyRef } from '@/lib/types'
-import { useChat, dmPartner } from './store'
+import { useChat, dmPartner, useUsers } from './store'
 
 export type DmNotification = {
   dmId: string
@@ -103,7 +105,8 @@ function writeLS(key: string, value: number) {
 }
 
 export function NotificationsProvider({ children }: { children: ReactNode }) {
-  const { me, servers, dms, view } = useChat()
+  const { me, servers, dms, view, openDm, openChannel } = useChat()
+  const { prefs } = useUserSettings()
   const [hasAdminDoc, setHasAdminDoc] = useState(false)
   const isHeadAdmin = hasAdminDoc || Boolean((me as { isHeadAdmin?: boolean }).isHeadAdmin)
 
@@ -395,6 +398,8 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
   }, [channelMessagesMap, activeChannelId, channelSeenOverride, me.id, tick])
 
   // Başkasının mesajınıza yanıt verdiği bildirimler (o an aktif konuşmada değilseniz).
+  const visibleDmIdSet = useMemo(() => new Set(dms.map((d) => d.id)), [dms])
+
   const replyItems = useMemo<ReplyNotification[]>(() => {
     const collected: ReplyNotification[] = []
 
@@ -429,6 +434,8 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
 
     for (const [dmId, rows] of Object.entries(dmReplyMap)) {
       if (activeDmId && dmId === activeDmId) continue
+      // Bende silinmiş sohbetlerin bekleyen yanıt bildirimleri de düşsün.
+      if (!visibleDmIdSet.has(dmId)) continue
       for (const r of rows) {
         const seenAt = Math.max(readLS(LS_REPLY_PREFIX + r.id), dismissedReplyTs[r.id] ?? 0)
         if (r.ts > seenAt) {
@@ -438,7 +445,7 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
     }
 
     return collected.sort((a, b) => b.ts - a.ts).slice(0, 40)
-  }, [channelMessagesMap, channelMetaMap, dmReplyMap, view, activeDmId, me.id, dismissedReplyTs, tick])
+  }, [channelMessagesMap, channelMetaMap, dmReplyMap, view, activeDmId, me.id, dismissedReplyTs, tick, visibleDmIdSet])
 
   const dmItems = useMemo<DmNotification[]>(
     () =>
@@ -495,6 +502,131 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
     setDismissedReplyTs((prev) => ({ ...prev, [replyId]: Math.max(prev[replyId] ?? 0, now) }))
     setTick((t) => t + 1)
   }, [])
+
+  // Masaüstü bildirimleri: tercih açık, tarayıcı izni verilmiş ve sekme arka planda
+  // ya da pencere odakta değilken çalışır. Bildirimler ham veriden (son DM ve kanal
+  // mesajları) üretilir; böylece açık olan sohbet için de bildirim çıkar.
+  // Oturum açılışında zaten okunmamış eski mesajlar bildirilmez.
+  const notifUserIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const d of dms) ids.add(dmPartner(d, me.id))
+    for (const rows of Object.values(channelMessagesMap)) {
+      for (const m of rows) {
+        if (m.authorId !== me.id && m.replyTo?.authorId === me.id) ids.add(m.authorId)
+      }
+    }
+    return Array.from(ids)
+  }, [dms, channelMessagesMap, me.id])
+  const notifUsers = useUsers(notifUserIds)
+
+  const sessionStartedAtRef = useRef(Date.now())
+  const shownNotifKeysRef = useRef(new Set<string>())
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof Notification === 'undefined') return
+    if (!prefs.desktopNotifications || Notification.permission !== 'granted') return
+
+    // Yalnızca document.hidden'a bakmak yetmiyor: iki pencere yan yana açıkken de
+    // sekme görünür kalıyor. Pencere odakta değilse de bildirim göster.
+    const canNotify = document.visibilityState === 'hidden' || !document.hasFocus()
+
+    const show = (key: string, tag: string, title: string, body: string, data: NotifyAction, onClick: () => void) => {
+      if (shownNotifKeysRef.current.has(key)) return
+      shownNotifKeysRef.current.add(key)
+      if (!canNotify) return
+
+      // Service worker yolu daha güvenilir; olmazsa sayfa içi bildirime düşer.
+      void showDesktopNotification(title, { body, tag, data, onClick })
+    }
+
+    for (const d of dms) {
+      if (!d.lastMessageAuthorId || d.lastMessageAuthorId === me.id) continue
+      if (d.updatedAt <= sessionStartedAtRef.current) continue
+      const sender = notifUsers[dmPartner(d, me.id)]?.name ?? 'Yeni özel mesaj'
+      show(
+        `dm:${d.id}:${d.updatedAt}`,
+        `dm:${d.id}`,
+        sender,
+        d.lastMessageText || 'Yeni bir mesajın var.',
+        { action: 'dm', dmId: d.id },
+        () => {
+          markDmRead(d.id)
+          openDm(d.id)
+        },
+      )
+    }
+
+    // Kanal yanıtları: yalnızca mesajıma doğrudan yanıt verilenler bildirilir.
+    for (const [channelId, rows] of Object.entries(channelMessagesMap)) {
+      const meta = channelMetaMap[channelId]
+      if (!meta || meta.type !== 'text') continue
+      for (const m of rows) {
+        if (m.authorId === me.id) continue
+        if (m.replyTo?.authorId !== me.id) continue
+        if (m.ts <= sessionStartedAtRef.current) continue
+        const sender = notifUsers[m.authorId]?.name ?? 'Bir kullanıcı'
+        const replyKey = `ch_${meta.serverId}_${meta.channelId}_${m.id}`
+        show(
+          `reply:${channelId}:${m.id}`,
+          `ch:${meta.serverId}:${meta.channelId}`,
+          `${sender} yanıt verdi`,
+          `${m.content || ''} — ${meta.serverName} · #${meta.channelName}`,
+          { action: 'channel', serverId: meta.serverId, channelId: meta.channelId, replyId: replyKey },
+          () => {
+            markReplyRead(replyKey)
+            openChannel(meta.serverId, meta.channelId)
+          },
+        )
+      }
+    }
+  }, [dms, channelMessagesMap, channelMetaMap, prefs.desktopNotifications, notifUsers, me.id, markDmRead, markReplyRead, openDm, openChannel])
+
+  // Service worker'ı önceden kaydet: bildirim gösterimi ve tıklama yönlendirmesi
+  // bu worker üzerinden yapılıyor.
+  useEffect(() => {
+    if (!prefs.desktopNotifications) return
+    warmUpNotificationWorker()
+  }, [prefs.desktopNotifications])
+
+  // "Herkes için sil" sonrası kalan masaüstü bildirimleri de kapansın: DM
+  // önizlemesi silinen mesaja göre geriye gittiyse ya da boşaldıysa aynı
+  // etiketli (dm:<id>) bildirim merkezde durmasın.
+  const dmPreviewRef = useRef(new Map<string, { ts: number; text: string }>())
+  useEffect(() => {
+    const previews = dmPreviewRef.current
+    for (const d of dms) {
+      const prev = previews.get(d.id)
+      const text = d.lastMessageText ?? ''
+      if (prev && (d.updatedAt < prev.ts || (!d.lastMessageAuthorId && prev.text))) {
+        void closeDesktopNotifications(`dm:${d.id}`)
+      }
+      previews.set(d.id, { ts: d.updatedAt, text })
+    }
+    for (const key of Array.from(previews.keys())) {
+      if (!dms.some((d) => d.id === key)) previews.delete(key)
+    }
+  }, [dms])
+
+  // Service worker bildirimine tıklandığında sekmeyi öne getirip ilgili sohbeti aç.
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return
+    const onMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: string; payload?: NotifyAction } | null
+      if (!data || data.type !== 'muhabbet:notif-click' || !data.payload) return
+      const payload = data.payload
+      if (payload.action === 'dm' && payload.dmId) {
+        markDmRead(payload.dmId)
+        openDm(payload.dmId)
+        return
+      }
+      if (payload.action === 'channel' && payload.serverId && payload.channelId) {
+        if (payload.replyId) markReplyRead(payload.replyId)
+        openChannel(payload.serverId, payload.channelId)
+      }
+    }
+    navigator.serviceWorker.addEventListener('message', onMessage)
+    return () => navigator.serviceWorker.removeEventListener('message', onMessage)
+  }, [markDmRead, markReplyRead, openDm, openChannel])
 
   // Panel açıldığında yalnızca duyuruları ve sistem uyarılarını görüldü say; DM ve yanıt bildirimleri tıklanana kadar listede kalsın.
   const markAllSeen = useCallback(() => {

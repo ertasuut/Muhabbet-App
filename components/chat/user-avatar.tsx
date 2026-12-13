@@ -1,5 +1,9 @@
+'use client'
+
+import type { KeyboardEvent, MouseEvent } from 'react'
 import { cn } from '@/lib/utils'
 import { statusLabel, type UserProfile } from '@/lib/types'
+import { useUserProfileCard } from './user-profile-context'
 
 const statusColor = {
   online: 'bg-online',
@@ -13,12 +17,17 @@ export function UserAvatar({
   size = 'md',
   showStatus = true,
   ringClass = 'ring-sidebar',
+  interactive = true,
 }: {
   user?: UserProfile
   size?: 'sm' | 'md' | 'lg' | 'xl'
   showStatus?: boolean
   ringClass?: string
+  /** false: tıklanınca profil kartı açılmaz (ör. kartın kendi avatarı veya yükleme katmanı). */
+  interactive?: boolean
 }) {
+  const profileCard = useUserProfileCard()
+  const clickable = !!user && !!profileCard && interactive
   const dims = {
     sm: 'size-8 text-xs',
     md: 'size-10 text-sm',
@@ -28,8 +37,31 @@ export function UserAvatar({
   const dot = size === 'xl' ? 'size-5 ring-4' : 'size-3.5 ring-[3px]'
   const status = user?.status ?? 'offline'
 
+  const openProfile = (e: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>) => {
+    if (!user || !profileCard) return
+    e.preventDefault()
+    e.stopPropagation()
+    profileCard.openProfile(user)
+  }
+
   return (
-    <span className="relative inline-flex shrink-0">
+    <span
+      className={cn(
+        'relative inline-flex shrink-0 rounded-full',
+        clickable && 'cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-primary/60',
+      )}
+      role={clickable ? 'button' : undefined}
+      tabIndex={clickable ? 0 : undefined}
+      aria-label={clickable ? `${user?.name} profilini aç` : undefined}
+      onClick={clickable ? openProfile : undefined}
+      onKeyDown={
+        clickable
+          ? (e) => {
+              if (e.key === 'Enter' || e.key === ' ') openProfile(e)
+            }
+          : undefined
+      }
+    >
       {user?.avatarUrl ? (
         <img src={user.avatarUrl} alt="" className={cn('rounded-full object-cover', dims)} />
       ) : (

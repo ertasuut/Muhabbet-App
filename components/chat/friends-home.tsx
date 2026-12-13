@@ -15,11 +15,11 @@ const tabs = [
 ] as const
 
 export function FriendsHome() {
-  const { me, dms, openDm, startDm } = useChat()
+  const { me, allDms, openDm, startDm } = useChat()
   const [tab, setTab] = useState<(typeof tabs)[number]['id']>('online')
   const [dialog, setDialog] = useState(false)
-  const users = useUsers(dms.map((d) => dmPartner(d, me.id)))
-  const friends = dms
+  const users = useUsers(allDms.map((d) => dmPartner(d, me.id)))
+  const friends = allDms
     .map((dm) => ({ dm, user: users[dmPartner(dm, me.id)] }))
     .filter(({ user }) => user && (tab === 'all' || user.status !== 'offline'))
 

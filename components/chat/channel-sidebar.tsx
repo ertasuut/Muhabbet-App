@@ -17,6 +17,7 @@ import {
   Settings,
   Shield,
   Signal,
+  Trash2,
   Users,
   Volume2,
 } from 'lucide-react'
@@ -388,7 +389,7 @@ function ServerChannels({ serverId }: { serverId: string }) {
 }
 
 function DirectMessageList() {
-  const { me, view, dms, openHome, openDm, startDm, joinServer } = useChat()
+  const { me, view, dms, openHome, startDm, joinServer, deleteDmConversation } = useChat()
   const users = useUsers(dms.map((d) => dmPartner(d, me.id)))
   const [dialog, setDialog] = useState(false)
   const [joinDialog, setJoinDialog] = useState(false)
@@ -444,13 +445,11 @@ function DirectMessageList() {
             const user = users[dmPartner(dm, me.id)]
             const active = view.kind === 'dm' && view.dmId === dm.id
             return (
-              <li key={dm.id}>
-                <button
-                  type="button"
-                  onClick={() => openDm(dm.id)}
+              <li key={dm.id} className="group relative">
+                <div
                   aria-current={active ? 'page' : undefined}
                   className={cn(
-                    'flex w-full items-center gap-3 rounded-md px-2 py-1.5 text-left transition-colors',
+                    'flex w-full items-center gap-3 rounded-md px-2 py-1.5 pr-9 text-left transition-colors',
                     active ? 'bg-accent text-foreground' : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
                   )}
                 >
@@ -459,6 +458,24 @@ function DirectMessageList() {
                     <span className="block truncate font-medium">{user?.name ?? '...'}</span>
                     {user?.activity && <span className="block truncate text-xs text-muted-foreground">{user.activity}</span>}
                   </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const label = user?.name ?? 'bu kişi'
+                    if (
+                      window.confirm(
+                        `${label} ile olan sohbeti silmek istediğine emin misin?\n\nSohbet yalnızca sende silinir, karşı taraf etkilenmez.`,
+                      )
+                    ) {
+                      void deleteDmConversation(dm.id)
+                    }
+                  }}
+                  aria-label={`${user?.name ?? 'Sohbet'} ile olan sohbeti sil`}
+                  title="Sohbeti sil"
+                  className="absolute right-1 top-1/2 -translate-y-1/2 rounded p-1.5 text-muted-foreground opacity-0 transition-opacity hover:bg-dnd/20 hover:text-dnd focus-visible:opacity-100 group-hover:opacity-100"
+                >
+                  <Trash2 className="size-4" aria-hidden="true" />
                 </button>
               </li>
             )

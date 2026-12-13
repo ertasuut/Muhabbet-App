@@ -454,7 +454,12 @@ function MessageRow({
 
   const confirmAndDelete = () => {
     onCloseActions()
-    if (window.confirm('Bu mesajı silmek istediğine emin misin? Bu işlem geri alınamaz.')) onDelete()
+    if (
+      window.confirm(
+        'Bu mesaj herkes için silinecek. Emin misin? Bu işlem geri alınamaz.',
+      )
+    )
+      onDelete()
   }
 
   const pickEmoji = (emoji: string) => {
@@ -656,19 +661,6 @@ function MessageRow({
           >
             {timeFmt.format(message.ts)}
           </time>
-        ) : canModerateAuthor ? (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation()
-              onToggleMod()
-            }}
-            aria-label={`${author?.name ?? 'Kullanıcı'} moderasyon menüsü`}
-            aria-expanded={isModOpen}
-            className="cursor-pointer rounded-full transition-transform hover:scale-105"
-          >
-            <UserAvatar user={author} showStatus={false} />
-          </button>
         ) : (
           <UserAvatar user={author} showStatus={false} />
         )}
@@ -879,8 +871,14 @@ export function ChatView({ conversation, title }: { conversation: Conversation; 
   const { me, servers, sendMessage, toggleReaction, deleteMessage, setMemberTimeout, banMember } = chat
   const unbanMember = (chat as typeof chat & { unbanMember?: (serverId: string, uid: string) => Promise<void> }).unbanMember
   const { prefs } = useUserSettings()
-  const { list, loaded } = useMessages(conversation)
+  const { list: rawList, loaded } = useMessages(conversation)
   const isChannel = conversation.kind === 'channel'
+  // Bende silinmiş bir DM sohbetinde yalnızca silme anından sonraki mesajlar görünür.
+  const clearedThrough = isChannel ? 0 : (chat.dmClears[conversation.dmId] ?? 0)
+  const list = useMemo(
+    () => (clearedThrough > 0 ? rawList.filter((m) => m.ts > clearedThrough) : rawList),
+    [rawList, clearedThrough],
+  )
   const server = isChannel ? servers.find((s) => s.id === conversation.serverId) : undefined
   const ownerBadgeConfig = useOwnerBadgeConfig(server?.id)
   const serverEmojis = useServerEmojis(isChannel ? conversation.serverId : undefined)
@@ -1176,7 +1174,9 @@ export function ChatView({ conversation, title }: { conversation: Conversation; 
                   myId={me.id}
                   grouped={grouped}
                   compact={prefs.messageDensity === 'compact'}
-                  canDelete={msg.authorId === me.id || canModerateMessages}
+                  canDelete={
+                    isChannel ? msg.authorId === me.id || canModerateMessages : msg.authorId === me.id && i === list.length - 1
+                  }
                   canModerateAuthor={canModerateAuthor}
                   canTimeoutAuthor={canTimeoutAuthor}
                   canBanAuthor={canBanAuthor}

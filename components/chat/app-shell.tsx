@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type ReactNode } from 'react'
 import { useRouter } from 'next/navigation'
-import { AtSign, EyeOff, Hash, Loader2, LogOut, Menu, ShieldCheck, Users, Volume2, X } from 'lucide-react'
+import { AtSign, EyeOff, Hash, Loader2, LogOut, Menu, ShieldCheck, Trash2, Users, Volume2, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { firebaseConfigured } from '@/lib/firebase'
 import { useAuth } from '@/components/auth/auth-provider'
@@ -20,6 +20,7 @@ import { FriendsHome } from './friends-home'
 import { SettingsModal } from './settings-modal'
 import { NotificationsProvider } from './notifications'
 import { HeadminPanel } from './headmin-panel'
+import { UserProfileCardProvider } from './user-profile-card'
 
 function StealthBanner({ serverName }: { serverName: string }) {
   const { openHome, voice, leaveVoice } = useChat()
@@ -136,7 +137,7 @@ function Placeholder({ text }: { text: string }) {
 }
 
 function DmContent({ dmId }: { dmId: string }) {
-  const { me, dms } = useChat()
+  const { me, dms, deleteDmConversation } = useChat()
   const dm = dms.find((d) => d.id === dmId)
   const partnerId = dm ? dmPartner(dm, me.id) : dmId.split('_').find((id) => id !== me.id) ?? ''
   const users = useUsers([partnerId])
@@ -149,7 +150,28 @@ function DmContent({ dmId }: { dmId: string }) {
         icon={AtSign}
         title={user.name}
         subtitle={user.activity}
-        actions={<DmCallButton dmId={dmId} partnerName={user.name} />}
+        actions={
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                if (
+                  window.confirm(
+                    `${user.name} ile olan sohbeti silmek istediğine emin misin?\n\nSohbet yalnızca sende silinir, karşı taraf etkilenmez.`,
+                  )
+                ) {
+                  void deleteDmConversation(dmId)
+                }
+              }}
+              aria-label="Sohbeti sil"
+              title="Sohbeti sil"
+              className="rounded-md p-2 text-muted-foreground hover:bg-dnd/15 hover:text-dnd"
+            >
+              <Trash2 className="size-5" aria-hidden="true" />
+            </button>
+            <DmCallButton dmId={dmId} partnerName={user.name} />
+          </>
+        }
       />
       <DmCallSection dmId={dmId} partnerId={partnerId} partnerName={user.name} />
       <ChatView key={dmId} conversation={{ kind: 'dm', dmId }} title={user.name} />
@@ -272,7 +294,9 @@ export function AppShell() {
       <NotificationsProvider>
         <DmCallStateProvider>
           <VoiceMediaProvider>
-            <Shell />
+            <UserProfileCardProvider>
+              <Shell />
+            </UserProfileCardProvider>
           </VoiceMediaProvider>
         </DmCallStateProvider>
       </NotificationsProvider>

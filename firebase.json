@@ -7,16 +7,11 @@
   },
   "hosting": {
     "public": "out",
+    "cleanUrls": true,
     "ignore": [
       "firebase.json",
       "**/.*",
       "**/node_modules/**"
-    ],
-    "rewrites": [
-      {
-        "source": "/channels",
-        "destination": "/channels.html"
-      }
     ]
   }
 }
