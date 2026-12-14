@@ -101,12 +101,16 @@ service cloud.firestore {
     }
     function validMessage() {
       let d = request.resource.data;
-      return d.keys().hasOnly(['authorId', 'content', 'ts', 'replyTo'])
+      return d.keys().hasOnly(['authorId', 'content', 'ts', 'replyTo', 'mentions'])
         && d.authorId == request.auth.uid
         && d.content is string
         && d.content.size() > 0
         && d.content.size() <= 2000
         && d.ts == request.time
+        && (!('mentions' in d) || (
+          d.mentions is list
+          && d.mentions.size() <= 20
+        ))
         && (!('replyTo' in d) || (
           d.replyTo is map
           && d.replyTo.keys().hasOnly(['id', 'authorId', 'content'])
@@ -249,11 +253,12 @@ service cloud.firestore {
       allow update: if (
           signedIn()
           && request.auth.uid == uid
-          && changed().hasOnly(['status', 'activity', 'name', 'color', 'handle', 'avatarUrl', 'bannerUrl'])
+          && changed().hasOnly(['status', 'activity', 'name', 'color', 'handle', 'avatarUrl', 'bannerUrl', 'lastSeen'])
           && request.resource.data.name is string
           && request.resource.data.name.size() > 0
           && request.resource.data.name.size() <= 32
           && request.resource.data.status in ['online', 'idle', 'dnd', 'offline']
+          && request.resource.data.get('lastSeen', 0) is number
           && validImageField(request.resource.data, 'avatarUrl')
           && validImageField(request.resource.data, 'bannerUrl')
           && (!changed().hasAny(['handle']) || getAfter(/databases/$(database)/documents/handles/$(request.resource.data.handle)).data.uid == uid)
@@ -272,6 +277,16 @@ service cloud.firestore {
       // Kullanıcının kendi tarafında sildiği DM sohbetlerinin temizleme zamanı.
       match /dmClears/{dmId} {
         allow read, write: if signedIn() && request.auth.uid == uid;
+      }
+
+      // Konuşma bazlı "en son nereye kadar okudum" damgası (okunmamış rozetleri).
+      match /reads/{readKey} {
+        allow read: if signedIn() && request.auth.uid == uid;
+        allow create, update: if signedIn()
+          && request.auth.uid == uid
+          && request.resource.data.keys().hasOnly(['ts', 'at'])
+          && request.resource.data.ts is number;
+        allow delete: if signedIn() && request.auth.uid == uid;
       }
     }
 
@@ -370,7 +385,14 @@ service cloud.firestore {
         match /messages/{mid} {
           allow read: if canReadServer(sid);
           allow create: if isServerMember(sid) && isNotTimedOut(sid) && validMessage();
-          allow update: if (isServerMember(sid) || isHead()) && validReactionUpdate();
+          allow update: if (isServerMember(sid) || isHead()) && (
+            validReactionUpdate()
+            || (
+              hasServerPerm(sid, 'pin_messages')
+              && changed().hasOnly(['pinned'])
+              && request.resource.data.get('pinned', false) is bool
+            )
+          );
           allow delete: if signedIn() && (resource.data.authorId == request.auth.uid || hasServerPerm(sid, 'manage_messages'));
         }
 

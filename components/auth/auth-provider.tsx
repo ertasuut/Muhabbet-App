@@ -114,20 +114,41 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setProfileLoaded(true)
         if (!presenceSet.current) {
           presenceSet.current = true
-          if (p.status === 'offline') updateDoc(ref, { status: 'online' }).catch(() => {})
+          if (p.status === 'offline') {
+            updateDoc(ref, { status: 'online', lastSeen: Date.now() }).catch(() => {})
+          } else {
+            updateDoc(ref, { lastSeen: Date.now() }).catch(() => {})
+          }
         }
       },
       () => {
         setProfileLoaded(true)
       },
     )
-    const markOffline = () => {
-      updateDoc(ref, { status: 'offline' }).catch(() => {})
+
+    // Heartbeat: sayfa açık kaldığı sürece lastSeen tazelenir. Sekme arka plana
+    // geçse bile tarayıcı zamanlayıcıyı kısarak çalıştırır; bayatlayan kullanıcı
+    // arayüzde çevrimdışı görünür.
+    const touch = () => {
+      updateDoc(ref, { lastSeen: Date.now() }).catch(() => {})
     }
+    const heartbeat = window.setInterval(touch, 30_000)
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') touch()
+    }
+    const markOffline = () => {
+      updateDoc(ref, { status: 'offline', lastSeen: Date.now() }).catch(() => {})
+    }
+
+    document.addEventListener('visibilitychange', onVisible)
     window.addEventListener('pagehide', markOffline)
+    window.addEventListener('beforeunload', markOffline)
     return () => {
       unsub()
+      window.clearInterval(heartbeat)
+      document.removeEventListener('visibilitychange', onVisible)
       window.removeEventListener('pagehide', markOffline)
+      window.removeEventListener('beforeunload', markOffline)
     }
   }, [user])
 

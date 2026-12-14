@@ -4,9 +4,10 @@ import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 
 import { Loader2, MessageCircle, Pencil, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { getMemberRoles } from '@/lib/permissions'
-import { statusLabel, type Status, type UserProfile } from '@/lib/types'
+import { statusLabel, effectiveStatus, formatLastSeen, type Status, type UserProfile } from '@/lib/types'
 import { useChat } from './store'
 import { UserAvatar } from './user-avatar'
+import { usePresenceNow } from './presence'
 import { HeadAdminBadge } from './head-admin-badge'
 import { OwnerBadge } from './owner-badge'
 import { UserProfileCardContext } from './user-profile-context'
@@ -62,6 +63,8 @@ function UserProfileCard({ user: initialUser, onClose }: { user: UserProfile; on
   const roles = getMemberRoles(server, user.id)
   const isOwner = !!server && server.ownerId === user.id
   const isMe = user.id === me.id
+  const now = usePresenceNow()
+  const status = effectiveStatus(user, now)
 
   const handleMessage = async () => {
     if (isMe || pending) return
@@ -110,8 +113,8 @@ function UserProfileCard({ user: initialUser, onClose }: { user: UserProfile; on
               <UserAvatar user={user} size="xl" ringClass="ring-sidebar" interactive={false} />
             </div>
             <span className="mb-1 inline-flex items-center gap-1.5 rounded-full border border-border bg-panel px-2 py-1 text-[11px] font-medium text-muted-foreground">
-              <span className={cn('size-2 rounded-full', STATUS_DOT[user.status])} aria-hidden="true" />
-              {statusLabel[user.status]}
+              <span className={cn('size-2 rounded-full', STATUS_DOT[status])} aria-hidden="true" />
+              {statusLabel[status]}
             </span>
           </div>
 
@@ -128,7 +131,10 @@ function UserProfileCard({ user: initialUser, onClose }: { user: UserProfile; on
             <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
               {user.activity ? 'Özel Durum' : 'Durum'}
             </p>
-            <p className="mt-1 text-sm leading-relaxed text-foreground/90">{user.activity || statusLabel[user.status]}</p>
+            <p className="mt-1 text-sm leading-relaxed text-foreground/90">{user.activity || statusLabel[status]}</p>
+            {status === 'offline' && user.lastSeen ? (
+              <p className="mt-1 text-[11px] text-muted-foreground">{formatLastSeen(user.lastSeen)}</p>
+            ) : null}
           </div>
 
           {roles.length > 0 && (

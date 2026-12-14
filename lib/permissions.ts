@@ -40,6 +40,11 @@ export const PERMISSION_LIST: { id: Permission; label: string; description: stri
     description: 'Diğer üyelerin kanallardaki mesajlarını silebilir.',
   },
   {
+    id: 'pin_messages',
+    label: 'Mesajları Sabitle',
+    description: 'Kanallardaki mesajları sabitleyebilir ve sabitlemeyi kaldırabilir.',
+  },
+  {
     id: 'moderate_members',
     label: 'Üyeleri Sustur',
     description: 'Üyelere geçici mesaj gönderme kısıtlaması (zaman aşımı) uygulayabilir veya kaldırabilir.',

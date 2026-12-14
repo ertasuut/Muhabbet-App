@@ -389,7 +389,8 @@ function ServerChannels({ serverId }: { serverId: string }) {
 }
 
 function DirectMessageList() {
-  const { me, view, dms, openHome, startDm, joinServer, deleteDmConversation } = useChat()
+  const { me, view, dms, openHome, openDm, startDm, joinServer, deleteDmConversation } = useChat()
+  const { unreadDmCounts } = useNotifications()
   const users = useUsers(dms.map((d) => dmPartner(d, me.id)))
   const [dialog, setDialog] = useState(false)
   const [joinDialog, setJoinDialog] = useState(false)
@@ -444,20 +445,40 @@ function DirectMessageList() {
           {dms.map((dm) => {
             const user = users[dmPartner(dm, me.id)]
             const active = view.kind === 'dm' && view.dmId === dm.id
+            const unreadCount = !active ? unreadDmCounts[dm.id] ?? 0 : 0
+            const badgeText = unreadCount > 99 ? '99+' : String(unreadCount)
             return (
               <li key={dm.id} className="group relative">
                 <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => openDm(dm.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault()
+                      openDm(dm.id)
+                    }
+                  }}
                   aria-current={active ? 'page' : undefined}
                   className={cn(
-                    'flex w-full items-center gap-3 rounded-md px-2 py-1.5 pr-9 text-left transition-colors',
+                    'flex w-full cursor-pointer items-center gap-3 rounded-md px-2 py-1.5 pr-9 text-left transition-colors',
                     active ? 'bg-accent text-foreground' : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+                    unreadCount > 0 && 'font-semibold text-foreground',
                   )}
                 >
                   <UserAvatar user={user} size="sm" />
-                  <span className="min-w-0">
+                  <span className="min-w-0 flex-1">
                     <span className="block truncate font-medium">{user?.name ?? '...'}</span>
                     {user?.activity && <span className="block truncate text-xs text-muted-foreground">{user.activity}</span>}
                   </span>
+                  {unreadCount > 0 && (
+                    <span className="inline-flex shrink-0 items-center gap-1.5">
+                      <span className="size-2 rounded-full bg-dnd" aria-hidden="true" />
+                      <span className="rounded-full bg-dnd px-1.5 py-0.5 text-[10px] font-bold leading-none text-white">
+                        {badgeText}
+                      </span>
+                    </span>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -564,17 +585,6 @@ function UserPanel() {
             </button>
           ))}
           <div className="my-1 h-px bg-border" aria-hidden="true" />
-          <button
-            type="button"
-            onClick={() => {
-              setMenuOpen(false)
-              openSettings('user')
-            }}
-            className="flex items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent"
-          >
-            <Settings className="size-4" aria-hidden="true" />
-            Kullanıcı ayarları
-          </button>
           <button
             type="button"
             onClick={() => signOut()}

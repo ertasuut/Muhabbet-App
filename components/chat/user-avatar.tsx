@@ -2,8 +2,9 @@
 
 import type { KeyboardEvent, MouseEvent } from 'react'
 import { cn } from '@/lib/utils'
-import { statusLabel, type UserProfile } from '@/lib/types'
+import { effectiveStatus, statusLabel, type UserProfile } from '@/lib/types'
 import { useUserProfileCard } from './user-profile-context'
+import { usePresenceNow } from './presence'
 
 const statusColor = {
   online: 'bg-online',
@@ -27,6 +28,7 @@ export function UserAvatar({
   interactive?: boolean
 }) {
   const profileCard = useUserProfileCard()
+  const now = usePresenceNow()
   const clickable = !!user && !!profileCard && interactive
   const dims = {
     sm: 'size-8 text-xs',
@@ -35,7 +37,7 @@ export function UserAvatar({
     xl: 'size-20 text-2xl',
   }[size]
   const dot = size === 'xl' ? 'size-5 ring-4' : 'size-3.5 ring-[3px]'
-  const status = user?.status ?? 'offline'
+  const status = effectiveStatus(user, now)
 
   const openProfile = (e: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>) => {
     if (!user || !profileCard) return

@@ -13,6 +13,8 @@ export type UserProfile = {
   bannerUrl?: string
   isHeadAdmin?: boolean
   banned?: boolean
+  /** Son etkinlik zamanı (ms). Heartbeat ile tazelenir; eskiyince kullanıcı çevrimdışı sayılır. */
+  lastSeen?: number
 }
 
 export type Channel = {
@@ -31,6 +33,7 @@ export type Permission =
   | 'manage_channels'
   | 'manage_roles'
   | 'manage_messages'
+  | 'pin_messages'
   | 'moderate_members'
   | 'kick_members'
   | 'ban_members'
@@ -108,6 +111,10 @@ export type Message = {
   ts: number
   replyTo?: MessageReplyRef
   reactions?: Record<string, string[]>
+  /** Kanala sabitlenmiş mi? (yalnızca metin kanalları) */
+  pinned?: boolean
+  /** Mesajda @ ile bahsedilen üyelerin uid listesi. */
+  mentions?: string[]
 }
 
 export type DirectMessage = {
@@ -124,6 +131,39 @@ export const statusLabel: Record<Status, string> = {
   idle: 'Boşta',
   dnd: 'Rahatsız Etmeyin',
   offline: 'Çevrimdışı',
+}
+
+/** Heartbeat aralığından (30 sn) güvenli pay bırakılmış bayatlık eşiği. */
+export const PRESENCE_STALE_MS = 75_000
+
+export function isPresenceStale(lastSeen: number | undefined, now = Date.now()): boolean {
+  return !!lastSeen && now - lastSeen > PRESENCE_STALE_MS
+}
+
+/**
+ * Kullanıcının gösterilecek durumu: manuel "çevrimdışı" her zaman korunur,
+ * aksi halde lastSeen bayatladıysa çevrimdışı kabul edilir.
+ */
+export function effectiveStatus(
+  user: Pick<UserProfile, 'status' | 'lastSeen'> | null | undefined,
+  now = Date.now(),
+): Status {
+  if (!user || user.status === 'offline') return 'offline'
+  if (!user.lastSeen) return user.status
+  return isPresenceStale(user.lastSeen, now) ? 'offline' : user.status
+}
+
+const lastSeenFmt = new Intl.DateTimeFormat('tr-TR', {
+  day: 'numeric',
+  month: 'short',
+  hour: '2-digit',
+  minute: '2-digit',
+  timeZone: 'Europe/Istanbul',
+})
+
+export function formatLastSeen(lastSeen: number | undefined): string {
+  if (!lastSeen || !Number.isFinite(lastSeen)) return statusLabel.offline
+  return `Son görüldü: ${lastSeenFmt.format(lastSeen)}`
 }
 
 export const AVATAR_COLORS = ['#f97316', '#ec4899', '#22c55e', '#8b5cf6', '#0ea5e9', '#eab308', '#14b8a6', '#f43f5e']
@@ -150,6 +190,7 @@ export function toProfile(id: string, d: DocumentData): UserProfile {
     // Headmin bilgisi kullanıcı belgesinden okunmaz; auth-provider admins/{uid} belgesinden verir.
     isHeadAdmin: false,
     banned: !!d.banned,
+    lastSeen: typeof d.lastSeen === 'number' && Number.isFinite(d.lastSeen) ? d.lastSeen : undefined,
   }
 }
 

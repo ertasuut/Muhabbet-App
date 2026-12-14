@@ -1,15 +1,17 @@
 'use client'
 
 import { Shield } from 'lucide-react'
-import type { Server, UserProfile } from '@/lib/types'
+import { effectiveStatus, type Server, type UserProfile } from '@/lib/types'
 import { getTopRole, sortRoles } from '@/lib/permissions'
 import { useUsers } from './store'
 import { UserAvatar } from './user-avatar'
+import { usePresenceNow } from './presence'
 import { HeadAdminBadge } from './head-admin-badge'
 import { OWNER_BADGE_HEX, OwnerBadge, useOwnerBadgeConfig } from './owner-badge'
 
 function Group({ title, members, server }: { title: string; members: UserProfile[]; server: Server }) {
   const ownerBadgeConfig = useOwnerBadgeConfig(server.id)
+  const now = usePresenceNow()
   if (members.length === 0) return null
 
   return (
@@ -21,20 +23,21 @@ function Group({ title, members, server }: { title: string; members: UserProfile
         {members.map((u) => {
           const isOwner = u.id === server.ownerId
           const topRole = getTopRole(server, u.id)
+          const status = effectiveStatus(u, now)
           const isDuplicateOwnerRole =
             isOwner &&
             topRole &&
             ['kurucu', 'owner'].includes(topRole.name.trim().toLocaleLowerCase('tr'))
 
           const nameColor =
-            u.status === 'offline'
+            status === 'offline'
               ? undefined
               : topRole?.color ?? (isOwner ? OWNER_BADGE_HEX[ownerBadgeConfig.color] : u.color)
 
           return (
             <li
               key={u.id}
-              className={`flex items-center gap-3 rounded-md px-2 py-1.5 hover:bg-accent/60 ${u.status === 'offline' ? 'opacity-50' : ''}`}
+              className={`flex items-center gap-3 rounded-md px-2 py-1.5 hover:bg-accent/60 ${status === 'offline' ? 'opacity-50' : ''}`}
             >
               <UserAvatar user={u} size="sm" />
               <span className="min-w-0 flex-1">
@@ -73,9 +76,10 @@ function Group({ title, members, server }: { title: string; members: UserProfile
 
 export function MemberList({ server }: { server: Server }) {
   const users = useUsers(server.members)
+  const now = usePresenceNow()
   const members = server.members.map((id) => users[id]).filter(Boolean)
-  const onlineMembers = members.filter((m) => m.status !== 'offline')
-  const offline = members.filter((m) => m.status === 'offline')
+  const onlineMembers = members.filter((m) => effectiveStatus(m, now) !== 'offline')
+  const offline = members.filter((m) => effectiveStatus(m, now) === 'offline')
 
   const assignedIds = new Set<string>()
 

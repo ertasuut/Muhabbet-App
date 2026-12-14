@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, CornerUpLeft, Megaphone, MessageSquare, Trash2, X } from 'lucide-react'
+import { AlertTriangle, AtSign, CornerUpLeft, Megaphone, MessageSquare, Trash2, X } from 'lucide-react'
 import { useChat, useUsers } from './store'
 import { useNotifications, type ReplyNotification } from './notifications'
 import { UserAvatar } from './user-avatar'
@@ -166,7 +166,7 @@ export function NotificationPanel({ open, onClose }: { open: boolean; onClose: (
           {isEmpty && <p className="py-6 text-center text-sm text-muted-foreground">Şu an gösterilecek bir bildirim yok.</p>}
 
           {replyItems.length > 0 && (
-            <Section icon={CornerUpLeft} title="Yanıtlar">
+            <Section icon={CornerUpLeft} title="Yanıtlar ve Bahsetmeler">
               <ul className="flex flex-col gap-1">
                 {replyItems.map((r) => {
                   const author = users[r.authorId]
@@ -191,6 +191,15 @@ export function NotificationPanel({ open, onClose }: { open: boolean; onClose: (
                             <span className="shrink-0 rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
                               {sourceLabel}
                             </span>
+                            {r.mention && (
+                              <span
+                                className="inline-flex shrink-0 items-center gap-0.5 rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-secondary-foreground"
+                                title="Senden bahsetti"
+                              >
+                                <AtSign className="size-2.5" aria-hidden="true" />
+                                bahsetme
+                              </span>
+                            )}
                           </span>
                           <span className="block truncate text-xs text-foreground/85">{r.text || '(yanıt)'}</span>
                           {r.replySnippet && (

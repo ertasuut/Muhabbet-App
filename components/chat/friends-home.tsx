@@ -3,9 +3,10 @@
 import { useState } from 'react'
 import { MessageCircle, Users } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { statusLabel } from '@/lib/types'
+import { effectiveStatus, statusLabel } from '@/lib/types'
 import { dmPartner, useChat, useUsers } from './store'
 import { UserAvatar } from './user-avatar'
+import { usePresenceNow } from './presence'
 import { FormDialog } from './form-dialog'
 import { HeadAdminBadge } from './head-admin-badge'
 
@@ -19,9 +20,10 @@ export function FriendsHome() {
   const [tab, setTab] = useState<(typeof tabs)[number]['id']>('online')
   const [dialog, setDialog] = useState(false)
   const users = useUsers(allDms.map((d) => dmPartner(d, me.id)))
+  const now = usePresenceNow()
   const friends = allDms
     .map((dm) => ({ dm, user: users[dmPartner(dm, me.id)] }))
-    .filter(({ user }) => user && (tab === 'all' || user.status !== 'offline'))
+    .filter(({ user }) => user && (tab === 'all' || effectiveStatus(user, now) !== 'offline'))
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -79,7 +81,7 @@ export function FriendsHome() {
                       {user.isHeadAdmin && <HeadAdminBadge compact />}
                       <span className="text-sm font-normal text-muted-foreground">@{user.handle}</span>
                     </p>
-                    <p className="truncate text-sm text-muted-foreground">{user.activity ?? statusLabel[user.status]}</p>
+                    <p className="truncate text-sm text-muted-foreground">{user.activity ?? statusLabel[effectiveStatus(user, now)]}</p>
                   </div>
                   <button
                     type="button"

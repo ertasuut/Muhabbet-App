@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import { AtSign, EyeOff, Hash, Loader2, LogOut, Menu, ShieldCheck, Trash2, Users, Volume2, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { firebaseConfigured } from '@/lib/firebase'
+import { effectiveStatus, statusLabel, type Status } from '@/lib/types'
 import { useAuth } from '@/components/auth/auth-provider'
 import { SetupNotice } from '@/components/auth/setup-notice'
 import { ChatProvider, dmPartner, useChat, useUsers } from './store'
@@ -21,6 +22,15 @@ import { SettingsModal } from './settings-modal'
 import { NotificationsProvider } from './notifications'
 import { HeadminPanel } from './headmin-panel'
 import { UserProfileCardProvider } from './user-profile-card'
+import { PresenceProvider } from './presence'
+import { usePresenceNow } from './presence'
+
+const HEADER_STATUS_DOT: Record<Status, string> = {
+  online: 'bg-online',
+  idle: 'bg-idle',
+  dnd: 'bg-dnd',
+  offline: 'bg-offline',
+}
 
 function StealthBanner({ serverName }: { serverName: string }) {
   const { openHome, voice, leaveVoice } = useChat()
@@ -57,12 +67,15 @@ function MainHeader({
   icon: Icon,
   title,
   subtitle,
+  status,
   canToggleMembers,
   actions,
 }: {
   icon: typeof Hash
   title: string
   subtitle?: string
+  /** DM başlıklarında kullanıcının güncel durumunu gösterir. */
+  status?: Status
   canToggleMembers?: boolean
   actions?: ReactNode
 }) {
@@ -83,6 +96,14 @@ function MainHeader({
       </button>
       <Icon className="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
       <h1 className="truncate font-bold">{title}</h1>
+      {status && (
+        <span
+          className={cn('size-2.5 shrink-0 rounded-full', HEADER_STATUS_DOT[status])}
+          role="img"
+          aria-label={statusLabel[status]}
+          title={statusLabel[status]}
+        />
+      )}
       {subtitle && (
         <>
           <span className="hidden h-6 w-px bg-border sm:block" aria-hidden="true" />
@@ -142,14 +163,17 @@ function DmContent({ dmId }: { dmId: string }) {
   const partnerId = dm ? dmPartner(dm, me.id) : dmId.split('_').find((id) => id !== me.id) ?? ''
   const users = useUsers([partnerId])
   const user = users[partnerId]
+  const now = usePresenceNow()
 
   if (!user) return <Placeholder text="Sohbet yükleniyor" />
+  const status = effectiveStatus(user, now)
   return (
     <main className="flex min-w-0 flex-1 flex-col bg-background">
       <MainHeader
         icon={AtSign}
         title={user.name}
-        subtitle={user.activity}
+        subtitle={user.activity ?? statusLabel[status]}
+        status={status}
         actions={
           <>
             <button
@@ -295,7 +319,9 @@ export function AppShell() {
         <DmCallStateProvider>
           <VoiceMediaProvider>
             <UserProfileCardProvider>
-              <Shell />
+              <PresenceProvider>
+                <Shell />
+              </PresenceProvider>
             </UserProfileCardProvider>
           </VoiceMediaProvider>
         </DmCallStateProvider>

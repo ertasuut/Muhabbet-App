@@ -39,6 +39,8 @@ export type ReplyNotification = {
   authorId: string
   text: string
   replySnippet?: string
+  /** Mesaj doğrudan @ bahsetme içeriyorsa true. */
+  mention?: boolean
   ts: number
 }
 
@@ -59,6 +61,14 @@ type ChannelMsgRecord = {
   content: string
   ts: number
   replyTo?: MessageReplyRef
+  mentions?: string[]
+}
+
+type DmMsgRecord = {
+  id: string
+  authorId: string
+  content: string
+  ts: number
 }
 
 type NotificationsValue = {
@@ -68,6 +78,7 @@ type NotificationsValue = {
   systemAlerts: SystemAlert[]
   unreadCount: number
   unreadChannelCounts: Record<string, number>
+  unreadDmCounts: Record<string, number>
   markDmRead: (dmId: string) => void
   markChannelRead: (channelId: string) => void
   markReplyRead: (replyId: string) => void
@@ -105,7 +116,7 @@ function writeLS(key: string, value: number) {
 }
 
 export function NotificationsProvider({ children }: { children: ReactNode }) {
-  const { me, servers, dms, view, openDm, openChannel } = useChat()
+  const { me, servers, dms, view, openDm, openChannel, readStamps, markConversationRead } = useChat()
   const { prefs } = useUserSettings()
   const [hasAdminDoc, setHasAdminDoc] = useState(false)
   const isHeadAdmin = hasAdminDoc || Boolean((me as { isHeadAdmin?: boolean }).isHeadAdmin)
@@ -118,6 +129,7 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
   const [channelMetaMap, setChannelMetaMap] = useState<Record<string, ChannelTrackMeta>>({})
   const [channelMessagesMap, setChannelMessagesMap] = useState<Record<string, ChannelMsgRecord[]>>({})
   const [dmReplyMap, setDmReplyMap] = useState<Record<string, ReplyNotification[]>>({})
+  const [dmMessageRows, setDmMessageRows] = useState<Record<string, DmMsgRecord[]>>({})
   const [systemAlerts, setSystemAlerts] = useState<SystemAlert[]>([])
   const [seenSystemCount, setSeenSystemCount] = useState(0)
   const [tick, setTick] = useState(0)
@@ -140,19 +152,21 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
     const activeDm = dms.find((d) => d.id === activeDmId)
     const seenTs = Math.max(Date.now(), activeDm?.updatedAt ?? 0)
     writeLS(LS_DM_PREFIX + activeDmId, seenTs)
+    markConversationRead({ kind: 'dm', dmId: activeDmId }, seenTs)
     setTick((t) => t + 1)
-  }, [activeDmId, dms])
+  }, [activeDmId, dms, markConversationRead])
 
   // Aktif metin kanalına girildiğinde o kanalın okunmamış sayacını sıfırla.
   useEffect(() => {
-    if (!activeChannelId) return
+    if (!activeChannelId || !activeServerId) return
     const msgs = channelMessagesMap[activeChannelId] ?? []
     const maxTs = msgs.reduce((acc, m) => Math.max(acc, m.ts), 0)
     const seenTs = Math.max(Date.now(), maxTs)
     writeLS(LS_CH_PREFIX + activeChannelId, seenTs)
     setChannelSeenOverride((prev) => ({ ...prev, [activeChannelId]: Math.max(prev[activeChannelId] ?? 0, seenTs) }))
+    markConversationRead({ kind: 'channel', serverId: activeServerId, channelId: activeChannelId }, seenTs)
     setTick((t) => t + 1)
-  }, [activeChannelId, channelMessagesMap])
+  }, [activeChannelId, activeServerId, channelMessagesMap, markConversationRead])
 
   // Üye olunan sunucuların kanallarını dinle.
   useEffect(() => {
@@ -242,6 +256,9 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
               content: String(data.content ?? ''),
               ts: toMillis(data.ts),
               replyTo: data.replyTo as MessageReplyRef | undefined,
+              mentions: Array.isArray(data.mentions)
+                ? (data.mentions as unknown[]).filter((id): id is string => typeof id === 'string')
+                : undefined,
             }
           })
           setChannelMessagesMap((prev) => ({ ...prev, [chId]: rows }))
@@ -264,6 +281,7 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!dmIdsKey) {
       setDmReplyMap({})
+      setDmMessageRows({})
       return
     }
     const db = getDb()
@@ -276,27 +294,32 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
         q,
         (snap) => {
           const items: ReplyNotification[] = []
+          const rows: DmMsgRecord[] = []
           for (const d of snap.docs) {
             const data = d.data({ serverTimestamps: 'estimate' })
             const authorId = String(data.authorId ?? '')
             const replyTo = data.replyTo as MessageReplyRef | undefined
+            const ts = toMillis(data.ts)
+            const content = String(data.content ?? '')
+            if (authorId) rows.push({ id: d.id, authorId, content, ts })
             if (authorId && authorId !== me.id && replyTo?.authorId === me.id) {
-              const ts = toMillis(data.ts)
               items.push({
                 id: `dm_${dmId}_${d.id}`,
                 kind: 'dm',
                 dmId,
                 authorId,
-                text: String(data.content ?? ''),
+                text: content,
                 replySnippet: replyTo.content,
                 ts,
               })
             }
           }
           setDmReplyMap((prev) => ({ ...prev, [dmId]: items }))
+          setDmMessageRows((prev) => ({ ...prev, [dmId]: rows }))
         },
         () => {
           setDmReplyMap((prev) => ({ ...prev, [dmId]: [] }))
+          setDmMessageRows((prev) => ({ ...prev, [dmId]: [] }))
         },
       )
       unsubs.push(unsub)
@@ -390,12 +413,40 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
         counts[chId] = 0
         continue
       }
-      const seenAt = Math.max(readLS(LS_CH_PREFIX + chId), channelSeenOverride[chId] ?? 0)
+      const meta = channelMetaMap[chId]
+      const stampKey = meta ? `ch_${meta.serverId}_${chId}` : ''
+      const seenAt = Math.max(
+        stampKey ? readStamps[stampKey] ?? 0 : 0,
+        readLS(LS_CH_PREFIX + chId),
+        channelSeenOverride[chId] ?? 0,
+      )
       const unread = rows.filter((m) => m.authorId && m.authorId !== me.id && m.ts > seenAt).length
       if (unread > 0) counts[chId] = unread
     }
     return counts
-  }, [channelMessagesMap, activeChannelId, channelSeenOverride, me.id, tick])
+  }, [channelMessagesMap, activeChannelId, channelSeenOverride, channelMetaMap, readStamps, me.id, tick])
+
+  // DM bazlı okunmamış mesaj sayıları (aktif DM her zaman 0).
+  const unreadDmCounts = useMemo<Record<string, number>>(() => {
+    const counts: Record<string, number> = {}
+    for (const d of dms) {
+      if (d.id === activeDmId) {
+        counts[d.id] = 0
+        continue
+      }
+      const seenAt = Math.max(
+        readStamps[`dm_${d.id}`] ?? 0,
+        readLS(LS_DM_PREFIX + d.id),
+        dismissedDmKeys[d.id] ?? 0,
+      )
+      const rows = dmMessageRows[d.id]
+      const unread = rows
+        ? rows.filter((m) => m.authorId && m.authorId !== me.id && m.ts > seenAt).length
+        : 0
+      if (unread > 0) counts[d.id] = unread
+    }
+    return counts
+  }, [dms, activeDmId, readStamps, dismissedDmKeys, dmMessageRows, me.id, tick])
 
   // Başkasının mesajınıza yanıt verdiği bildirimler (o an aktif konuşmada değilseniz).
   const visibleDmIdSet = useMemo(() => new Set(dms.map((d) => d.id)), [dms])
@@ -411,23 +462,26 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
       if (isViewingThisChannel) continue
 
       for (const m of rows) {
-        if (m.authorId !== me.id && m.replyTo?.authorId === me.id) {
-          const id = `ch_${meta.serverId}_${meta.channelId}_${m.id}`
-          const seenAt = Math.max(readLS(LS_REPLY_PREFIX + id), dismissedReplyTs[id] ?? 0)
-          if (m.ts > seenAt) {
-            collected.push({
-              id,
-              kind: 'channel',
-              serverId: meta.serverId,
-              serverName: meta.serverName,
-              channelId: meta.channelId,
-              channelName: meta.channelName,
-              authorId: m.authorId,
-              text: m.content,
-              replySnippet: m.replyTo.content,
-              ts: m.ts,
-            })
-          }
+        if (m.authorId === me.id) continue
+        const isReply = m.replyTo?.authorId === me.id
+        const isMention = !!m.mentions?.includes(me.id)
+        if (!isReply && !isMention) continue
+        const id = `ch_${meta.serverId}_${meta.channelId}_${m.id}`
+        const seenAt = Math.max(readLS(LS_REPLY_PREFIX + id), dismissedReplyTs[id] ?? 0)
+        if (m.ts > seenAt) {
+          collected.push({
+            id,
+            kind: 'channel',
+            serverId: meta.serverId,
+            serverName: meta.serverName,
+            channelId: meta.channelId,
+            channelName: meta.channelName,
+            authorId: m.authorId,
+            text: m.content,
+            replySnippet: isReply ? m.replyTo?.content : undefined,
+            mention: isMention,
+            ts: m.ts,
+          })
         }
       }
     }
@@ -460,11 +514,11 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
           ts: d.updatedAt,
         }))
         .filter((d) => {
-          const seenAt = Math.max(readLS(LS_DM_PREFIX + d.dmId), dismissedDmKeys[d.dmId] ?? 0)
+          const seenAt = Math.max(readStamps[`dm_${d.dmId}`] ?? 0, readLS(LS_DM_PREFIX + d.dmId), dismissedDmKeys[d.dmId] ?? 0)
           return d.ts > seenAt
         })
         .sort((a, b) => b.ts - a.ts),
-    [dms, me.id, activeDmId, dismissedDmKeys, tick],
+    [dms, me.id, activeDmId, dismissedDmKeys, tick, readStamps],
   )
 
   const unreadAnnouncements = useMemo(() => {
@@ -478,10 +532,12 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
   const markDmRead = useCallback(
     (dmId: string) => {
       const targetDm = dms.find((d) => d.id === dmId)
-      writeLS(LS_DM_PREFIX + dmId, Math.max(Date.now(), targetDm?.updatedAt ?? 0))
+      const seenTs = Math.max(Date.now(), targetDm?.updatedAt ?? 0)
+      writeLS(LS_DM_PREFIX + dmId, seenTs)
+      markConversationRead({ kind: 'dm', dmId }, seenTs)
       setTick((t) => t + 1)
     },
-    [dms],
+    [dms, markConversationRead],
   )
 
   const markChannelRead = useCallback(
@@ -491,9 +547,13 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
       const seenTs = Math.max(Date.now(), maxTs)
       writeLS(LS_CH_PREFIX + channelId, seenTs)
       setChannelSeenOverride((prev) => ({ ...prev, [channelId]: Math.max(prev[channelId] ?? 0, seenTs) }))
+      const meta = channelMetaMap[channelId]
+      if (meta) {
+        markConversationRead({ kind: 'channel', serverId: meta.serverId, channelId }, seenTs)
+      }
       setTick((t) => t + 1)
     },
-    [channelMessagesMap],
+    [channelMessagesMap, channelMetaMap, markConversationRead],
   )
 
   const markReplyRead = useCallback((replyId: string) => {
@@ -512,7 +572,7 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
     for (const d of dms) ids.add(dmPartner(d, me.id))
     for (const rows of Object.values(channelMessagesMap)) {
       for (const m of rows) {
-        if (m.authorId !== me.id && m.replyTo?.authorId === me.id) ids.add(m.authorId)
+        if (m.authorId !== me.id && (m.replyTo?.authorId === me.id || m.mentions?.includes(me.id))) ids.add(m.authorId)
       }
     }
     return Array.from(ids)
@@ -562,14 +622,16 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
       if (!meta || meta.type !== 'text') continue
       for (const m of rows) {
         if (m.authorId === me.id) continue
-        if (m.replyTo?.authorId !== me.id) continue
+        const isReply = m.replyTo?.authorId === me.id
+        const isMention = !!m.mentions?.includes(me.id)
+        if (!isReply && !isMention) continue
         if (m.ts <= sessionStartedAtRef.current) continue
         const sender = notifUsers[m.authorId]?.name ?? 'Bir kullanıcı'
         const replyKey = `ch_${meta.serverId}_${meta.channelId}_${m.id}`
         show(
           `reply:${channelId}:${m.id}`,
           `ch:${meta.serverId}:${meta.channelId}`,
-          `${sender} yanıt verdi`,
+          isMention ? `${sender} senden bahsetti` : `${sender} yanıt verdi`,
           `${m.content || ''} — ${meta.serverName} · #${meta.channelName}`,
           { action: 'channel', serverId: meta.serverId, channelId: meta.channelId, replyId: replyKey },
           () => {
@@ -725,6 +787,7 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
       systemAlerts,
       unreadCount,
       unreadChannelCounts,
+      unreadDmCounts,
       markDmRead,
       markChannelRead,
       markReplyRead,
@@ -742,6 +805,7 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
       systemAlerts,
       unreadCount,
       unreadChannelCounts,
+      unreadDmCounts,
       markDmRead,
       markChannelRead,
       markReplyRead,

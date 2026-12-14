@@ -81,13 +81,18 @@ type ChatContextValue = {
   allDms: DirectMessage[]
   users: Record<string, UserProfile>
   ensureUsers: (ids: string[]) => void
-  sendMessage: (conversation: Conversation, content: string, replyTo?: MessageReplyRef) => Promise<void>
+  sendMessage: (conversation: Conversation, content: string, replyTo?: MessageReplyRef, mentions?: string[]) => Promise<void>
   toggleReaction: (conversation: Conversation, messageId: string, emoji: string, hasReacted: boolean) => Promise<void>
+  /** Metin kanalındaki bir mesajı sabitler / sabitlemeyi kaldırır. */
+  togglePin: (conversation: Conversation, messageId: string, pinned: boolean) => Promise<void>
   deleteMessage: (conversation: Conversation, messageId: string) => Promise<void>
   /** Sohbeti yalnızca benim tarafımda siler; karşı tarafın geçmişi etkilenmez. */
   deleteDmConversation: (dmId: string) => Promise<void>
   /** dmId -> o sohbetin bende silindiği son mesaj zamanı (ms). */
   dmClears: Record<string, number>
+  /** Konuşma anahtarı -> "en son nereye kadar okudum" damgası (ms). */
+  readStamps: Record<string, number>
+  markConversationRead: (conversation: Conversation, ts?: number) => void
   createServer: (name: string) => Promise<void>
   createInviteCode: (serverId: string) => Promise<string>
   joinServer: (code: string) => Promise<void>
@@ -171,6 +176,11 @@ export function messagesPath(c: Conversation) {
   return c.kind === 'channel' ? `servers/${c.serverId}/channels/${c.channelId}/messages` : `dms/${c.dmId}/messages`
 }
 
+/** Okunmamış rozetleri için users/{uid}/reads alt koleksiyonundaki belge anahtarı. */
+export function readKeyFor(c: Conversation): string {
+  return c.kind === 'channel' ? `ch_${c.serverId}_${c.channelId}` : `dm_${c.dmId}`
+}
+
 export function dmPartner(dm: DirectMessage, myId: string) {
   return dm.members.find((m) => m !== myId) ?? myId
 }
@@ -216,6 +226,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [channelState, setChannelState] = useState<{ serverId: string | null; list: Channel[] }>({ serverId: null, list: [] })
   const [dms, setDms] = useState<DirectMessage[]>([])
   const [dmClears, setDmClears] = useState<Record<string, number>>(() => readDmClears())
+  const [readStamps, setReadStamps] = useState<Record<string, number>>({})
   const [users, setUsers] = useState<Record<string, UserProfile>>({})
   const [voice, setVoice] = useState<VoiceState>(null)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
@@ -233,6 +244,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   voiceRef.current = voice
   const serversRef = useRef<Server[]>([])
   serversRef.current = servers
+  const readStampsRef = useRef<Record<string, number>>({})
+  readStampsRef.current = readStamps
+  const readWriteRef = useRef<Record<string, number>>({})
 
   const isHeadAdmin = !!me.isHeadAdmin
 
@@ -300,6 +314,43 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const visibleDms = useMemo(
     () => dms.filter((d) => d.updatedAt > (dmClears[d.id] ?? 0)),
     [dms, dmClears],
+  )
+
+  // Okunmamış damgaları cihazlar arası senkron: users/{uid}/reads/{readKey}.
+  useEffect(() => {
+    if (!uid) return
+    return onSnapshot(
+      collection(getDb(), 'users', uid, 'reads'),
+      (snap) => {
+        const next: Record<string, number> = {}
+        for (const d of snap.docs) {
+          const value = Number(d.data().ts)
+          if (Number.isFinite(value) && value > 0) next[d.id] = value
+        }
+        setReadStamps(next)
+      },
+      () => {},
+    )
+  }, [uid])
+
+  const markConversationRead = useCallback(
+    (conversation: Conversation, ts = Date.now()) => {
+      const key = readKeyFor(conversation)
+      const value = Math.max(ts, Date.now())
+      if ((readStampsRef.current[key] ?? 0) >= value) return
+      // Aynı konuşma için art arda gelen mesajlarda Firestore'a saniyede bir
+      // yazmamak adına 20 saniyelik yazma aralığı bırakılır.
+      const now = Date.now()
+      if (now - (readWriteRef.current[key] ?? 0) < 20_000) return
+      readWriteRef.current[key] = now
+      setReadStamps((prev) => ({ ...prev, [key]: Math.max(prev[key] ?? 0, value) }))
+      setDoc(
+        doc(getDb(), 'users', uid, 'reads', key),
+        { ts: value, at: serverTimestamp() },
+        { merge: true },
+      ).catch(() => {})
+    },
+    [uid],
   )
 
   const activeServerId = view.kind === 'channel' ? view.serverId : null
@@ -427,7 +478,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const sendMessage = useCallback(
-    async (conversation: Conversation, content: string, replyTo?: MessageReplyRef) => {
+    async (conversation: Conversation, content: string, replyTo?: MessageReplyRef, mentions?: string[]) => {
       const text = content.trim().slice(0, 2000)
       if (!text) return
 
@@ -452,6 +503,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           content: replyTo.content.slice(0, 140),
         }
       }
+      const uniqueMentions = [...new Set((mentions ?? []).filter((id) => id && id !== uid))].slice(0, 20)
+      if (uniqueMentions.length > 0) payload.mentions = uniqueMentions
       await addDoc(collection(db, messagesPath(conversation)), payload)
       if (conversation.kind === 'dm') {
         await updateDoc(doc(db, 'dms', conversation.dmId), {
@@ -508,6 +561,16 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       }
     },
     [uid],
+  )
+
+  const togglePin = useCallback(
+    async (conversation: Conversation, messageId: string, pinned: boolean) => {
+      if (conversation.kind !== 'channel') throw new Error('Yalnızca kanal mesajları sabitlenebilir.')
+      await updateDoc(doc(getDb(), messagesPath(conversation), messageId), {
+        pinned: pinned ? true : deleteField(),
+      })
+    },
+    [],
   )
 
   const deleteMessage = useCallback(async (conversation: Conversation, messageId: string) => {
@@ -1138,10 +1201,13 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       dms: visibleDms,
       allDms: dms,
       dmClears,
+      readStamps,
+      markConversationRead,
       users: { ...users, [me.id]: me },
       ensureUsers,
       sendMessage,
       toggleReaction,
+      togglePin,
       deleteMessage,
       deleteDmConversation,
       createServer,
@@ -1190,10 +1256,13 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       visibleDms,
       dms,
       dmClears,
+      readStamps,
+      markConversationRead,
       users,
       ensureUsers,
       sendMessage,
       toggleReaction,
+      togglePin,
       deleteMessage,
       deleteDmConversation,
       createServer,
@@ -1305,6 +1374,10 @@ export function useMessages(conversation: Conversation | null) {
               ts: toMillis(data.ts),
               replyTo: data.replyTo as MessageReplyRef | undefined,
               reactions: mergeMessageReactions(data.reactions, data.userReactions),
+              pinned: data.pinned === true ? true : undefined,
+              mentions: Array.isArray(data.mentions)
+                ? (data.mentions as unknown[]).filter((id): id is string => typeof id === 'string')
+                : undefined,
             }
           }),
         })
@@ -1314,6 +1387,46 @@ export function useMessages(conversation: Conversation | null) {
   }, [path])
 
   return state.path === path ? state : { path, list: [], loaded: false }
+}
+
+/**
+ * Sabitlenen mesajlar, yüklenen son 200 mesajdan bağımsız olarak ayrı bir
+ * sorguyla gelir; böylece çok eski bir mesaj sabitlense de panelde görünür.
+ */
+export function usePinnedMessages(conversation: Conversation | null) {
+  const path = conversation && conversation.kind === 'channel' ? messagesPath(conversation) : null
+  const [state, setState] = useState<{ path: string | null; list: Message[] }>({ path: null, list: [] })
+
+  useEffect(() => {
+    if (!path) return
+    const q = query(collection(getDb(), path), where('pinned', '==', true))
+    return onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => {
+            const data = d.data({ serverTimestamps: 'estimate' })
+            return {
+              id: d.id,
+              authorId: data.authorId,
+              content: data.content,
+              ts: toMillis(data.ts),
+              replyTo: data.replyTo as MessageReplyRef | undefined,
+              reactions: mergeMessageReactions(data.reactions, data.userReactions),
+              pinned: true as const,
+              mentions: Array.isArray(data.mentions)
+                ? (data.mentions as unknown[]).filter((id): id is string => typeof id === 'string')
+                : undefined,
+            }
+          })
+          .sort((a, b) => b.ts - a.ts)
+        setState({ path, list })
+      },
+      () => setState({ path, list: [] }),
+    )
+  }, [path])
+
+  return state.path === path ? state.list : []
 }
 
 export function useServerEmojis(serverId?: string) {

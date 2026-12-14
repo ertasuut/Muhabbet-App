@@ -1,7 +1,25 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AtSign, Ban, Clock, CornerUpLeft, Hash, Loader2, Search, SendHorizontal, ShieldAlert, SmilePlus, Trash2, Unlock, X } from 'lucide-react'
+import {
+  ArrowDown,
+  AtSign,
+  Ban,
+  ChevronDown,
+  Clock,
+  CornerUpLeft,
+  Hash,
+  Loader2,
+  Pin,
+  PinOff,
+  Search,
+  SendHorizontal,
+  ShieldAlert,
+  SmilePlus,
+  Trash2,
+  Unlock,
+  X,
+} from 'lucide-react'
 import {
   getCustomEmojiId,
   toCustomEmojiKey,
@@ -14,7 +32,7 @@ import {
 import { useUserSettings } from '@/lib/settings'
 import { getTopRole, hasPermission } from '@/lib/permissions'
 import { authErrorMessage } from '@/components/auth/auth-provider'
-import { useChat, useMessages, useServerEmojis, useUsers, type Conversation } from './store'
+import { useChat, useMessages, usePinnedMessages, useServerEmojis, useUsers, type Conversation } from './store'
 import { UserAvatar } from './user-avatar'
 import { HeadAdminBadge } from './head-admin-badge'
 import { OWNER_BADGE_HEX, OwnerBadge, useOwnerBadgeConfig } from './owner-badge'
@@ -81,6 +99,28 @@ function RoleBadge({ role }: { role: Role }) {
       {role.iconUrl && <img src={role.iconUrl} alt="" className="size-3 rounded-sm object-cover" />}
       {role.name}
     </span>
+  )
+}
+
+const MENTION_SPLIT = /(@[a-zA-Z0-9._]{3,20})/g
+const MENTION_SCAN = /@([a-zA-Z0-9._]{3,20})/g
+
+/** Mesaj metnindeki, o sunucudaki bir üyeye denk gelen @bahsetmeleri vurgular. */
+function MessageContent({ content, mentionHandles }: { content: string; mentionHandles?: Set<string> }) {
+  if (!mentionHandles || mentionHandles.size === 0 || !content.includes('@')) return <>{content}</>
+  return (
+    <>
+      {content.split(MENTION_SPLIT).map((part, index) => {
+        if (part.startsWith('@') && mentionHandles.has(part.slice(1).toLowerCase())) {
+          return (
+            <span key={index} className="rounded bg-primary/20 px-1 font-medium text-primary">
+              {part}
+            </span>
+          )
+        }
+        return <span key={index}>{part}</span>
+      })}
+    </>
   )
 }
 
@@ -387,6 +427,10 @@ function MessageRow({
   grouped,
   compact,
   canDelete,
+  canPin,
+  isPinned,
+  highlighted,
+  mentionHandles,
   canModerateAuthor,
   canTimeoutAuthor,
   canBanAuthor,
@@ -405,6 +449,7 @@ function MessageRow({
   onReply,
   onToggleReaction,
   onDelete,
+  onTogglePin,
 }: {
   message: Message
   reactions?: Record<string, string[]>
@@ -425,6 +470,10 @@ function MessageRow({
   grouped: boolean
   compact: boolean
   canDelete: boolean
+  canPin: boolean
+  isPinned: boolean
+  highlighted: boolean
+  mentionHandles?: Set<string>
   canModerateAuthor: boolean
   canTimeoutAuthor: boolean
   canBanAuthor: boolean
@@ -443,6 +492,7 @@ function MessageRow({
   onReply: () => void
   onToggleReaction: (emoji: string, hasReacted: boolean) => void
   onDelete: () => void
+  onTogglePin: () => void
 }) {
   const rowRef = useRef<HTMLLIElement>(null)
   const [openBelow, setOpenBelow] = useState(false)
@@ -535,6 +585,23 @@ function MessageRow({
       >
         <CornerUpLeft className="size-4 sm:size-3.5" aria-hidden="true" />
       </button>
+      {canPin && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation()
+            onTogglePin()
+          }}
+          aria-label={isPinned ? 'Sabitlemeyi kaldır' : 'Mesajı sabitle'}
+          aria-pressed={isPinned}
+          title={isPinned ? 'Sabitlemeyi kaldır' : 'Mesajı sabitle'}
+          className={`cursor-pointer rounded p-1.5 hover:bg-accent sm:p-1 ${
+            isPinned ? 'text-primary' : 'text-muted-foreground hover:text-foreground'
+          }`}
+        >
+          {isPinned ? <PinOff className="size-4 sm:size-3.5" aria-hidden="true" /> : <Pin className="size-4 sm:size-3.5" aria-hidden="true" />}
+        </button>
+      )}
       {canDelete && (
         <button
           type="button"
@@ -557,10 +624,11 @@ function MessageRow({
       <li
         ref={rowRef}
         data-message-row=""
+        data-message-id={message.id}
         onClick={handleRowClick}
-        className={`group relative flex flex-col px-4 py-0.5 hover-fine:hover:bg-foreground/[0.03] ${
+        className={`group relative flex flex-col px-4 py-0.5 transition-colors hover-fine:hover:bg-foreground/[0.03] ${
           isActive || isModOpen ? 'bg-foreground/[0.04]' : ''
-        }`}
+        } ${highlighted ? 'bg-primary/15 ring-1 ring-inset ring-primary/40' : ''}`}
       >
         {message.replyTo && (
           <div className="pl-13">
@@ -618,7 +686,7 @@ function MessageRow({
                   Susturuldu
                 </span>
               )}
-              {message.content}
+              <MessageContent content={message.content} mentionHandles={mentionHandles} />
             </p>
             <ReactionBar reactions={reactions} emojiMap={emojiMap} users={users} myId={myId} onToggle={onToggleReaction} />
           </div>
@@ -648,10 +716,13 @@ function MessageRow({
     <li
       ref={rowRef}
       data-message-row=""
+      data-message-id={message.id}
       onClick={handleRowClick}
-      className={`group relative flex gap-4 px-4 hover-fine:hover:bg-foreground/[0.03] ${
+      className={`group relative flex gap-4 px-4 transition-colors hover-fine:hover:bg-foreground/[0.03] ${
         isActive || isModOpen ? 'bg-foreground/[0.04]' : ''
-      } ${grouped && !message.replyTo ? 'py-0.5' : 'mt-4 py-0.5'}`}
+      } ${highlighted ? 'bg-primary/15 ring-1 ring-inset ring-primary/40' : ''} ${
+        grouped && !message.replyTo ? 'py-0.5' : 'mt-4 py-0.5'
+      }`}
     >
       <div className="relative w-10 shrink-0">
         {grouped && !message.replyTo ? (
@@ -739,7 +810,9 @@ function MessageRow({
             onClose={onCloseMod}
           />
         )}
-        <p className="whitespace-pre-wrap break-words leading-relaxed text-foreground/90">{message.content}</p>
+        <p className="whitespace-pre-wrap break-words leading-relaxed text-foreground/90">
+          <MessageContent content={message.content} mentionHandles={mentionHandles} />
+        </p>
         <ReactionBar reactions={reactions} emojiMap={emojiMap} users={users} myId={myId} onToggle={onToggleReaction} />
       </div>
       {actionToolbar}
@@ -754,6 +827,7 @@ function Composer({
   replyAuthorName,
   disabled,
   disabledNotice,
+  mentionCandidates,
   onCancelReply,
   onSend,
 }: {
@@ -763,22 +837,69 @@ function Composer({
   replyAuthorName?: string
   disabled?: boolean
   disabledNotice?: string | null
+  /** @ yazıldığında önerilecek üyeler (yalnızca bulunulan sunucunun üyeleri). */
+  mentionCandidates?: UserProfile[]
   onCancelReply: () => void
   onSend: (text: string) => Promise<void>
 }) {
   const [value, setValue] = useState('')
   const [error, setError] = useState<string | null>(null)
+  const [mention, setMention] = useState<{ query: string; start: number; end: number } | null>(null)
+  const [mentionIndex, setMentionIndex] = useState(0)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
   useEffect(() => {
     if (replyTarget && !disabled) textareaRef.current?.focus()
   }, [replyTarget, disabled])
 
+  const mentionOptions = useMemo(() => {
+    if (!mention || disabled) return []
+    const q = mention.query.toLowerCase()
+    const pool = mentionCandidates ?? []
+    if (pool.length === 0) return []
+    const filtered = pool.filter(
+      (u) => u.handle.toLowerCase().startsWith(q) || u.name.toLocaleLowerCase('tr').includes(q),
+    )
+    return filtered.slice(0, 6)
+  }, [mention, mentionCandidates, disabled])
+
+  const syncMention = (nextValue: string, caret: number) => {
+    if (disabled) {
+      setMention(null)
+      return
+    }
+    const before = nextValue.slice(0, caret)
+    const match = /(?:^|\s)@([a-zA-Z0-9._]*)$/.exec(before)
+    if (!match) {
+      setMention(null)
+      return
+    }
+    const query = match[1]
+    setMention({ query, start: caret - query.length - 1, end: caret })
+    setMentionIndex(0)
+  }
+
+  const selectMention = (user: UserProfile) => {
+    if (!mention) return
+    const insert = `@${user.handle} `
+    const nextValue = value.slice(0, mention.start) + insert + value.slice(mention.end)
+    setValue(nextValue)
+    setMention(null)
+    const caret = mention.start + insert.length
+    requestAnimationFrame(() => {
+      const el = textareaRef.current
+      if (!el) return
+      el.focus()
+      el.setSelectionRange(caret, caret)
+    })
+  }
+
   const submit = () => {
     if (disabled) return
     const text = value
     if (!text.trim()) return
     setValue('')
+    setMention(null)
     setError(null)
     onSend(text).catch((err) => {
       setValue(text)
@@ -787,7 +908,7 @@ function Composer({
   }
   return (
     <form
-      className="px-4 pb-5 pt-1"
+      className="relative px-4 pb-5 pt-1"
       onSubmit={(e) => {
         e.preventDefault()
         submit()
@@ -823,6 +944,43 @@ function Composer({
           </button>
         </div>
       )}
+      {mention && mentionOptions.length > 0 && !disabled && (
+        <div
+          aria-label="Bahsedilecek üye seç"
+          className="absolute inset-x-4 bottom-full z-50 mb-1 overflow-hidden rounded-lg border border-border bg-rail shadow-2xl"
+        >
+          <p className="border-b border-border px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+            Üyeler
+          </p>
+          <ul className="max-h-56 overflow-y-auto py-1">
+            {mentionOptions.map((u, i) => (
+              <li key={u.id}>
+                <button
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault()
+                    selectMention(u)
+                  }}
+                  onMouseEnter={() => setMentionIndex(i)}
+                  className={`flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-sm ${
+                    i === mentionIndex ? 'bg-accent' : ''
+                  }`}
+                >
+                  <span
+                    className="flex size-6 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold text-white"
+                    style={{ backgroundColor: u.color }}
+                    aria-hidden="true"
+                  >
+                    {u.name.charAt(0).toLocaleUpperCase('tr-TR')}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate font-medium">{u.name}</span>
+                  <span className="shrink-0 text-xs text-muted-foreground">@{u.handle}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       <div
         className={`flex items-end gap-2 bg-input px-3 py-2 ${
           replyTarget && !disabled ? 'rounded-b-lg border-x border-b border-border' : 'rounded-lg'
@@ -838,8 +996,34 @@ function Composer({
           value={value}
           maxLength={2000}
           disabled={disabled}
-          onChange={(e) => setValue(e.target.value)}
+          onChange={(e) => {
+            const next = e.target.value
+            setValue(next)
+            syncMention(next, e.target.selectionStart ?? next.length)
+          }}
           onKeyDown={(e) => {
+            if (mention && mentionOptions.length > 0 && !disabled) {
+              if (e.key === 'ArrowDown') {
+                e.preventDefault()
+                setMentionIndex((i) => (i + 1) % mentionOptions.length)
+                return
+              }
+              if (e.key === 'ArrowUp') {
+                e.preventDefault()
+                setMentionIndex((i) => (i - 1 + mentionOptions.length) % mentionOptions.length)
+                return
+              }
+              if (e.key === 'Enter' || e.key === 'Tab') {
+                e.preventDefault()
+                selectMention(mentionOptions[mentionIndex] ?? mentionOptions[0])
+                return
+              }
+              if (e.key === 'Escape') {
+                e.preventDefault()
+                setMention(null)
+                return
+              }
+            }
             if (e.key === 'Escape' && replyTarget) {
               onCancelReply()
               return
@@ -868,11 +1052,13 @@ function Composer({
 
 export function ChatView({ conversation, title }: { conversation: Conversation; title: string }) {
   const chat = useChat()
-  const { me, servers, sendMessage, toggleReaction, deleteMessage, setMemberTimeout, banMember } = chat
+  const { me, servers, sendMessage, toggleReaction, togglePin, deleteMessage, setMemberTimeout, banMember, markConversationRead } = chat
   const unbanMember = (chat as typeof chat & { unbanMember?: (serverId: string, uid: string) => Promise<void> }).unbanMember
   const { prefs } = useUserSettings()
   const { list: rawList, loaded } = useMessages(conversation)
   const isChannel = conversation.kind === 'channel'
+  const conversationKey =
+    conversation.kind === 'channel' ? `${conversation.serverId}/${conversation.channelId}` : `dm:${conversation.dmId}`
   // Bende silinmiş bir DM sohbetinde yalnızca silme anından sonraki mesajlar görünür.
   const clearedThrough = isChannel ? 0 : (chat.dmClears[conversation.dmId] ?? 0)
   const list = useMemo(
@@ -910,9 +1096,21 @@ export function ChatView({ conversation, title }: { conversation: Conversation; 
     }
     return [...ids]
   }, [list])
-  const users = useUsers(userIds)
+  const users = useUsers(
+    useMemo(() => [...new Set([...userIds, ...(server?.members ?? [])])], [userIds, server?.members]),
+  )
 
   const endRef = useRef<HTMLDivElement>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const atBottomRef = useRef(true)
+  const highlightTimer = useRef<number | null>(null)
+  const listRef = useRef(list)
+  listRef.current = list
+  const conversationRef = useRef(conversation)
+  conversationRef.current = conversation
+  const [atBottom, setAtBottom] = useState(true)
+  const [pinnedOpen, setPinnedOpen] = useState(false)
+  const [highlightId, setHighlightId] = useState<string | null>(null)
   const [replyTarget, setReplyTarget] = useState<MessageReplyRef | null>(null)
   const [actionNotice, setActionNotice] = useState<{ type: 'error' | 'info'; text: string } | null>(null)
   const [pendingReactions, setPendingReactions] = useState<Record<string, Record<string, boolean>>>({})
@@ -922,15 +1120,106 @@ export function ChatView({ conversation, title }: { conversation: Conversation; 
   const [modBusy, setModBusy] = useState(false)
 
   const canModerateMessages = server ? hasPermission(server, me.id, 'manage_messages', me.isHeadAdmin) : false
+  const canPinMessages = server ? hasPermission(server, me.id, 'pin_messages', me.isHeadAdmin) : false
   const canTimeoutMembers = server ? hasPermission(server, me.id, 'moderate_members', me.isHeadAdmin) : false
   const canBanMembers = server ? hasPermission(server, me.id, 'ban_members', me.isHeadAdmin) : false
   const isAdminOrOwner = server
     ? Boolean(me.isHeadAdmin) || me.id === server.ownerId || hasPermission(server, me.id, 'administrator', me.isHeadAdmin)
     : Boolean(me.isHeadAdmin)
 
+  const pinnedMessages = usePinnedMessages(isChannel ? conversation : null)
+
+  // @ autocomplete yalnızca bulunulan sunucunun üyelerini önerir; başka
+  // sunuculardaki kişiler bu listede görünmez.
+  const mentionCandidates = useMemo(() => {
+    if (!isChannel || !server) return []
+    return server.members
+      .map((id) => users[id])
+      .filter((u): u is UserProfile => !!u && u.id !== me.id)
+  }, [isChannel, server, users, me.id])
+
+  const mentionHandles = useMemo(() => {
+    const handles = isChannel
+      ? (server?.members ?? []).map((id) => users[id]?.handle)
+      : Object.values(users).map((u) => u.handle)
+    return new Set(handles.filter((h): h is string => !!h).map((h) => h.toLowerCase()))
+  }, [isChannel, server?.members, users])
+
   useEffect(() => {
-    endRef.current?.scrollIntoView({ block: 'end' })
-  }, [list.length])
+    atBottomRef.current = true
+    setAtBottom(true)
+  }, [conversationKey])
+
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!el) return
+    const onScroll = () => {
+      const next = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+      atBottomRef.current = next
+      setAtBottom(next)
+      const rows = listRef.current
+      if (next && rows.length > 0) markConversationRead(conversationRef.current, rows[rows.length - 1].ts)
+    }
+    el.addEventListener('scroll', onScroll, { passive: true })
+    return () => el.removeEventListener('scroll', onScroll)
+  }, [conversationKey, markConversationRead])
+
+  useEffect(() => {
+    if (atBottomRef.current) endRef.current?.scrollIntoView({ block: 'end' })
+  }, [list.length, conversationKey, pinnedOpen])
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimer.current) window.clearTimeout(highlightTimer.current)
+    }
+  }, [])
+
+  const lastMessageTs = list.length > 0 ? list[list.length - 1].ts : 0
+  useEffect(() => {
+    if (!loaded || !lastMessageTs) return
+    if (atBottomRef.current) markConversationRead(conversationRef.current, lastMessageTs)
+  }, [loaded, lastMessageTs, conversationKey, markConversationRead])
+
+  const jumpToMessage = (messageId: string) => {
+    const el = scrollRef.current?.querySelector<HTMLElement>(`[data-message-id="${messageId}"]`)
+    if (!el) {
+      setActionNotice({
+        type: 'info',
+        text: 'Bu mesaj, yüklenen sohbet geçmişinin dışında olduğu için listede açılamıyor.',
+      })
+      return
+    }
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    setHighlightId(messageId)
+    if (highlightTimer.current) window.clearTimeout(highlightTimer.current)
+    highlightTimer.current = window.setTimeout(() => setHighlightId(null), 2400)
+  }
+
+  const handleTogglePin = useCallback(
+    (message: Message) => {
+      if (!isChannel) return
+      setActionNotice(null)
+      togglePin(conversation, message.id, !message.pinned).catch((err) => {
+        setActionNotice({ type: 'error', text: `Sabitleme hatası: ${authErrorMessage(err)}` })
+      })
+    },
+    [conversation, isChannel, togglePin],
+  )
+
+  const collectMentions = (text: string): string[] => {
+    if (!isChannel || !server) return []
+    const handleToId = new Map<string, string>()
+    for (const id of server.members) {
+      const handle = users[id]?.handle?.toLowerCase()
+      if (handle) handleToId.set(handle, id)
+    }
+    const found = new Set<string>()
+    for (const match of text.matchAll(MENTION_SCAN)) {
+      const uid = handleToId.get(match[1].toLowerCase())
+      if (uid && uid !== me.id) found.add(uid)
+    }
+    return [...found]
+  }
 
   useEffect(() => {
     setPendingReactions((prev) => {
@@ -1097,7 +1386,7 @@ export function ChatView({ conversation, title }: { conversation: Conversation; 
 
   return (
     <div
-      className="flex min-h-0 flex-1 flex-col"
+      className="relative flex min-h-0 flex-1 flex-col"
       onClick={() => {
         if (activeMessageId || pickerMessageId || modMessageId) {
           setActiveMessageId(null)
@@ -1119,7 +1408,52 @@ export function ChatView({ conversation, title }: { conversation: Conversation; 
           </button>
         </div>
       )}
-      <div className="flex-1 overflow-y-auto" role="log" aria-live="polite" aria-label={`${title} mesajları`}>
+      {isChannel && pinnedMessages.length > 0 && (
+        <div className="shrink-0 border-b border-border bg-panel/50 px-3 py-1.5 text-xs">
+          <button
+            type="button"
+            onClick={() => setPinnedOpen((open) => !open)}
+            aria-expanded={pinnedOpen}
+            className="flex w-full cursor-pointer items-center gap-1.5 rounded px-1 py-0.5 text-left font-semibold text-muted-foreground hover:text-foreground"
+          >
+            <Pin className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+            <span>Sabitlenen mesajlar</span>
+            <span className="rounded-full bg-primary/15 px-1.5 py-0.5 text-[10px] font-bold leading-none text-primary">
+              {pinnedMessages.length}
+            </span>
+            <ChevronDown
+              className={`ml-auto size-3.5 transition-transform ${pinnedOpen ? 'rotate-180' : ''}`}
+              aria-hidden="true"
+            />
+          </button>
+          {pinnedOpen && (
+            <ul className="mt-1 max-h-40 space-y-0.5 overflow-y-auto">
+              {pinnedMessages.map((msg) => (
+                <li key={msg.id}>
+                  <button
+                    type="button"
+                    onClick={() => jumpToMessage(msg.id)}
+                    className="flex w-full cursor-pointer items-baseline gap-2 rounded px-1 py-1 text-left hover:bg-accent/60"
+                  >
+                    <span className="shrink-0 font-semibold" style={{ color: users[msg.authorId]?.color }}>
+                      {users[msg.authorId]?.name ?? 'Kullanıcı'}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-muted-foreground">{msg.content}</span>
+                    <span className="shrink-0 text-[10px] text-muted-foreground">{timeFmt.format(msg.ts)}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+      <div
+        ref={scrollRef}
+        className="flex-1 overflow-y-auto"
+        role="log"
+        aria-live="polite"
+        aria-label={`${title} mesajları`}
+      >
         <div className="flex min-h-full flex-col justify-end pb-4">
           <div className="px-4 pb-2 pt-10">
             <span className="mb-3 flex size-16 items-center justify-center rounded-full bg-accent">
@@ -1177,6 +1511,10 @@ export function ChatView({ conversation, title }: { conversation: Conversation; 
                   canDelete={
                     isChannel ? msg.authorId === me.id || canModerateMessages : msg.authorId === me.id && i === list.length - 1
                   }
+                  canPin={isChannel && canPinMessages}
+                  isPinned={!!msg.pinned}
+                  highlighted={highlightId === msg.id}
+                  mentionHandles={mentionHandles}
                   canModerateAuthor={canModerateAuthor}
                   canTimeoutAuthor={canTimeoutAuthor}
                   canBanAuthor={canBanAuthor}
@@ -1218,6 +1556,7 @@ export function ChatView({ conversation, title }: { conversation: Conversation; 
                   onDelete={() => {
                     deleteMessage(conversation, msg.id).catch(() => {})
                   }}
+                  onTogglePin={() => handleTogglePin(msg)}
                 />
               )
             })}
@@ -1225,6 +1564,23 @@ export function ChatView({ conversation, title }: { conversation: Conversation; 
           <div ref={endRef} />
         </div>
       </div>
+      {!atBottom && (
+        <button
+          type="button"
+          onClick={() => {
+            atBottomRef.current = true
+            setAtBottom(true)
+            endRef.current?.scrollIntoView({ block: 'end', behavior: 'smooth' })
+            const rows = listRef.current
+            if (rows.length > 0) markConversationRead(conversationRef.current, rows[rows.length - 1].ts)
+          }}
+          title="En aşağı in"
+          className="absolute bottom-28 right-5 z-20 inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-rail px-3 py-1.5 text-xs font-semibold shadow-lg hover:bg-accent"
+        >
+          <ArrowDown className="size-3.5" aria-hidden="true" />
+          En aşağı in
+        </button>
+      )}
       <Composer
         placeholder={isChannel ? `#${title} kanalına mesaj gönder` : `@${title} kullanıcısına mesaj gönder`}
         enterToSend={prefs.enterToSend}
@@ -1232,11 +1588,12 @@ export function ChatView({ conversation, title }: { conversation: Conversation; 
         replyAuthorName={replyTarget ? users[replyTarget.authorId]?.name : undefined}
         disabled={isTimedOut}
         disabledNotice={timeoutNotice}
+        mentionCandidates={mentionCandidates}
         onCancelReply={() => setReplyTarget(null)}
         onSend={async (text) => {
           const currentReply = replyTarget ?? undefined
           setReplyTarget(null)
-          await sendMessage(conversation, text, currentReply)
+          await sendMessage(conversation, text, currentReply, collectMentions(text))
         }}
       />
     </div>
